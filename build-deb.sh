@@ -74,11 +74,13 @@ printf '{"upstream_commit":"%s","upstream_version":"%s","debian_version":"%s","a
   "$upstream" "$version" "$deb_version" "$os_codename" "$node_version" "$node_abi" "$pnpm_version" > "$doc/build.json"
 
 size=$(du -sk "$stage/usr" | cut -f1)
+read -r maintainer < "$project/debian/maintainer"
+[[ "$maintainer" =~ ^[^\<\>]+\ \<[^[:space:]\<\>]+@[^[:space:]\<\>]+\>$ ]]
 cat > "$stage/DEBIAN/control" <<EOF
 Package: deepseek-harness
 Version: $deb_version
 Architecture: riscv64
-Maintainer: DeepSeek Harness riscv64 package maintainers
+Maintainer: $maintainer
 Section: devel
 Priority: optional
 Installed-Size: $size
