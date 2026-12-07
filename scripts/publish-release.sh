@@ -59,7 +59,16 @@ else
 fi
 printf -v notes 'Upstream [%s](https://github.com/deepseek-ai/deepseek-harness/releases/tag/%s) at `%s`. Debian package `%s`, verified on riscv64 Bianbu Resolute.' \
   "$tag" "$tag" "$commit" "$deb_version"
-gh release create "$release" "$deb" "$deb.sha256" "$deb.build.json" "$deb.verify.log" \
+
+# GitHub normalizes tildes in asset names. Write the checksum using the download name.
+asset=${deb//\~/.}
+upload=$(mktemp -d "$PWD/.release.XXXXXX")
+trap 'rm -rf -- "$upload"' EXIT
+ln -- "$deb" "$upload/$asset"
+ln -- "$deb.build.json" "$upload/$asset.build.json"
+ln -- "$deb.verify.log" "$upload/$asset.verify.log"
+(cd "$upload"; sha256sum -- "$asset" > "$asset.sha256")
+gh release create "$release" "$upload/$asset" "$upload/$asset.sha256" "$upload/$asset.build.json" "$upload/$asset.verify.log" \
   --target "${GITHUB_SHA:?Set the packaging repository commit}" "${channel[@]}" \
   --title "DeepSeek Harness $version for Bianbu riscv64" \
   --notes "$notes"

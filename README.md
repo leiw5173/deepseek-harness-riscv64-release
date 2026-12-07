@@ -52,4 +52,6 @@ done
 
 从相应的 GitHub Release 下载 `.deb` 与同名 `.sha256`。离线设备可以先在有网机器下载，再把文件复制到 K3。核对摘要后，可以用 `sudo apt install ./deepseek-harness_<版本>_riscv64.deb` 升级。
 
+GitHub 下载文件名以点代替 Debian 版本中的 `~`。校验文件使用实际下载名，包内版本保留 Debian 的版本排序。
+
 `scripts/stage-apt.sh` 可把已验收的包组装成签名 APT 快照。发布时传入签名密钥指纹和独立目标目录，再将快照上传到发行渠道。预览包用 `resolute-preview`，正式包用 `resolute`。Bianbu 官方渠道需要发行方的仓库发布权限。
