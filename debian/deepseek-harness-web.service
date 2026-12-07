@@ -1,0 +1,17 @@
+[Unit]
+Description=DeepSeek Harness Web
+After=default.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+Environment=HOME=%h
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+ExecStart=/usr/bin/dsh-launch --serve
+KillMode=mixed
+TimeoutStartSec=95s
+TimeoutStopSec=30s
+Restart=no
+StandardOutput=null
+StandardError=null

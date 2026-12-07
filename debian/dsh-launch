@@ -1,0 +1,731 @@
+#!/usr/bin/python3
+"""Launch the packaged DeepSeek Harness Web through its per-user systemd unit."""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import html
+import json
+import os
+import re
+import selectors
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterator
+from urllib.parse import parse_qsl, urlsplit
+
+SERVICE = 'deepseek-harness-web.service'
+DSH = '/usr/bin/dsh'
+DSH_ENV = 'DSH_LAUNCH_DSH'
+READY_PATTERN = re.compile(
+    r'^dsh web: (http://127\.0\.0\.1:([1-9][0-9]{0,4})/\?token=([A-Za-z0-9_-]{1,4096}))[ \t]*$',
+)
+LOCK_TIMEOUT = 10.0
+READY_TIMEOUT = 90.0
+STOP_TIMEOUT = 35.0
+LOG_LIMIT = 2 * 1024 * 1024
+POLL = 0.1
+
+
+def ready_timeout() -> float:
+    """Return the one production readiness budget used by every caller."""
+    return READY_TIMEOUT
+
+
+class LaunchError(RuntimeError):
+    """A failure safe to show to the user without a URL or token."""
+
+
+@dataclass(frozen=True)
+class Ready:
+    """A validated token-bearing URL and its non-secret identity fields."""
+
+    url: str
+    port: int
+    invocation: str
+    pid: int
+    uid: int
+    boot: str
+
+    def record(self) -> dict[str, Any]:
+        return {
+            'url': self.url,
+            'port': self.port,
+            'invocation_id': self.invocation,
+            'pid': self.pid,
+            'uid': self.uid,
+            'boot_id': self.boot,
+        }
+
+
+@dataclass(frozen=True)
+class ServiceIdentity:
+    """The current user-unit generation the launcher may trust for one read."""
+
+    invocation: str
+    pid: int
+
+
+@dataclass(frozen=True)
+class ServiceState:
+    """One systemd read, including transitional states that have no launchable identity."""
+
+    active_state: str
+    identity: ServiceIdentity | None
+
+
+class Paths:
+    """Per-user mutable locations derived from HOME and the XDG base directories."""
+
+    def __init__(self, home: Path | None = None, runtime: Path | None = None) -> None:
+        home = (home or Path.home()).resolve()
+        uid = os.getuid()
+        state = Path(os.environ.get('XDG_STATE_HOME', home / '.local/state'))
+        runtime_root = Path(runtime or os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{uid}'))
+        self.state = state / 'deepseek-harness'
+        self.runtime = runtime_root / 'deepseek-harness'
+        self.port = self.state / 'port'
+        self.log = self.state / 'web.log'
+        self.ready = self.runtime / 'ready.json'
+        self.lock = self.runtime / 'launcher.lock'
+
+    def create(self) -> None:
+        for directory in (self.state, self.runtime):
+            self._ensure_private_directory(directory)
+
+    @staticmethod
+    def _ensure_private_directory(directory: Path) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
+                raise LaunchError(f'私有目录不是普通目录：{directory}')
+            if info.st_uid != os.getuid():
+                raise LaunchError(f'私有目录不属于当前用户：{directory}')
+            if stat.S_IMODE(info.st_mode) & 0o077:
+                raise LaunchError(f'私有目录权限不安全：{directory}')
+            return
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        Paths._ensure_private_directory(directory)
+
+
+def boot_id() -> str:
+    return Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip()
+
+
+def notify(message: str) -> None:
+    """Send one datagram to systemd only when the unit supplies a notify socket."""
+    address = os.environ.get('NOTIFY_SOCKET')
+    if not address:
+        return
+    target = '\0' + address[1:] if address.startswith('@') else address
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        sock.sendto(message.encode('utf-8'), target)
+    finally:
+        sock.close()
+
+
+def parse_ready(line: str, expected_port: int, *, invocation: str | None = None,
+                pid: int | None = None, uid: int | None = None, boot: str | None = None) -> Ready | None:
+    """Accept only an official loopback URL with one non-empty token query parameter."""
+    match = READY_PATTERN.fullmatch(line.rstrip('\r\n'))
+    if match is None:
+        return None
+    url, port_text, _token = match.groups()
+    port = int(port_text)
+    if expected_port and port != expected_port:
+        return None
+    try:
+        parsed = urlsplit(url)
+        parsed_port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme != 'http' or parsed.hostname != '127.0.0.1' or parsed_port != port or parsed.path != '/':
+        return None
+    if len(parsed.query) > 5000:
+        return None
+    query = parse_qsl(parsed.query, keep_blank_values=True)
+    if len(query) != 1 or query[0][0] != 'token' or not query[0][1]:
+        return None
+    selected_invocation = os.environ.get('INVOCATION_ID', '') if invocation is None else invocation
+    if not selected_invocation:
+        return None
+    return Ready(url, port, selected_invocation, os.getpid() if pid is None else pid,
+                 os.getuid() if uid is None else uid, boot_id() if boot is None else boot)
+
+
+def parse_record(path: Path) -> Ready | None:
+    """Read a private, owner-only record and validate every field not supplied by systemd."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        return None
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+        ready = Ready(str(value['url']), int(value['port']), str(value['invocation_id']), int(value['pid']),
+                      int(value['uid']), str(value['boot_id']))
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return None
+    if ready.uid != os.getuid() or ready.boot != boot_id() or not ready.invocation or ready.pid <= 0:
+        return None
+    if not os.path.isdir(f'/proc/{ready.pid}'):
+        return None
+    parsed = parse_ready(f'dsh web: {ready.url}', ready.port, invocation=ready.invocation,
+                         pid=ready.pid, uid=ready.uid, boot=ready.boot)
+    if parsed is None or parsed.port != ready.port:
+        return None
+    return ready
+
+
+def validate_record(path: Path, identity: ServiceIdentity | None = None) -> Ready | None:
+    """Return a record only for an explicit live unit generation."""
+    if identity is None:
+        return None
+    ready = parse_record(path)
+    if ready is None or ready.invocation != identity.invocation or ready.pid != identity.pid:
+        return None
+    return ready
+
+
+def write_atomic(path: Path, data: bytes, mode: int = 0o600) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, 'wb') as file:
+            file.write(data)
+            os.fsync(file.fileno())
+        os.replace(temp, path)
+        os.chmod(path, mode)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp)
+
+
+def handoff_path(paths: Paths, invocation: str) -> Path:
+    """Return the private browser handoff owned by one systemd invocation."""
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', invocation):
+        raise LaunchError('服务启动记录的 generation 无效，请再次点击启动。')
+    return paths.runtime / f'open-{invocation}.html'
+
+
+def remove_generation(path: Path, invocation: str, handoff: Path | None = None) -> None:
+    """Delete a record and its handoff only when they still belong to this service generation."""
+    with contextlib.suppress(FileNotFoundError, OSError, ValueError, TypeError, json.JSONDecodeError):
+        value = json.loads(path.read_text(encoding='utf-8'))
+        if value.get('invocation_id') == invocation:
+            path.unlink()
+    if handoff is not None:
+        with contextlib.suppress(FileNotFoundError, OSError):
+            handoff.unlink()
+
+
+@contextlib.contextmanager
+def launch_lock(paths: Paths, timeout: float = LOCK_TIMEOUT) -> Iterator[None]:
+    paths.create()
+    fd = os.open(paths.lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise LaunchError('启动请求仍在处理中，请稍后重试。')
+                time.sleep(POLL)
+        yield
+    finally:
+        os.close(fd)
+
+
+def dsh_command() -> str:
+    """Allow tests and packaged overrides to select the official CLI without changing argv shape."""
+    return os.environ.get(DSH_ENV, DSH)
+
+
+def read_port(paths: Paths) -> int | None:
+    try:
+        info = paths.port.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            return None
+        value = int(paths.port.read_text(encoding='ascii').strip())
+        return value if 1 <= value <= 65535 else None
+    except (FileNotFoundError, OSError, ValueError):
+        return None
+
+
+def save_port(paths: Paths, port: int) -> None:
+    write_atomic(paths.port, f'{port}\n'.encode('ascii'))
+
+
+def port_free(port: int) -> bool:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(('127.0.0.1', port))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def systemctl(args: list[str], *, timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
+    """Use the current desktop user's manager only; background service never borrows it."""
+    if os.getuid() == 0:
+        raise LaunchError('DeepSeek Harness 必须由桌面用户启动，不能以 root 运行。')
+    try:
+        return subprocess.run(['systemctl', '--user', *args], text=True, capture_output=True,
+                              timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise LaunchError('无法访问当前用户的 systemd 服务。') from error
+
+
+def service_state() -> ServiceState:
+    """Read the current unit state without treating a transitional service as launchable."""
+    result = systemctl(['show', SERVICE, '--property=InvocationID', '--property=MainPID', '--property=ActiveState'])
+    if result.returncode != 0:
+        raise LaunchError('无法读取 DeepSeek Harness 服务状态。')
+    values: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        key, separator, value = line.partition('=')
+        if separator:
+            values[key] = value.strip()
+    active_state = values.get('ActiveState', '')
+    invocation = values.get('InvocationID', '')
+    pid_text = values.get('MainPID', '')
+    try:
+        pid = int(pid_text)
+    except ValueError:
+        pid = 0
+    if active_state != 'active' or not invocation or pid <= 0:
+        return ServiceState(active_state, None)
+    return ServiceState(active_state, ServiceIdentity(invocation, pid))
+
+
+def service_identity() -> ServiceIdentity | None:
+    """Read the active invocation and MainPID, rejecting incomplete or inactive unit state."""
+    return service_state().identity
+
+
+def wait_for_stopped(deadline: float) -> None:
+    """Wait briefly for a prior stop to finish before deciding how to launch."""
+    while time.monotonic() < deadline:
+        if service_state().active_state not in {'activating', 'deactivating', 'reloading'}:
+            return
+        time.sleep(POLL)
+    raise LaunchError('DeepSeek Harness 正在停止，请稍后重试。')
+
+
+def active_service() -> bool:
+    return service_identity() is not None
+
+
+def wait_record(paths: Paths, identity: ServiceIdentity, deadline: float) -> Ready:
+    while time.monotonic() < deadline:
+        record = validate_record(paths.ready, identity)
+        if record is not None:
+            return record
+        if not active_service():
+            raise LaunchError('DeepSeek Harness 服务在就绪前已退出。')
+        time.sleep(POLL)
+    raise LaunchError('服务未能在 90 秒内就绪。')
+
+
+def start_service(paths: Paths) -> Ready:
+    port = read_port(paths)
+    if port is not None and not port_free(port):
+        raise LaunchError(f'端口 {port} 已被其他程序占用。不会停止该程序。')
+    result = systemctl(['start', SERVICE], timeout=ready_timeout() + 15)
+    if result.returncode != 0:
+        raise LaunchError('服务启动失败，请查看图形错误提示后重试。')
+    identity = service_identity()
+    if identity is None:
+        raise LaunchError('服务启动后未保持活动状态。')
+    return wait_record(paths, identity, time.monotonic() + ready_timeout())
+
+
+def open_ready(paths: Paths, ready: Ready) -> None:
+    """Give the browser only a private file path, never the token-bearing URL."""
+    identity = service_identity()
+    current = validate_record(paths.ready, identity)
+    if identity is None or current is None or current != ready:
+        raise LaunchError('启动记录已失效，请再次点击启动。')
+    document = (
+        '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url='
+        + html.escape(current.url, quote=True) + '"><title>DeepSeek Harness</title>'
+    )
+    handoff = handoff_path(paths, current.invocation)
+    write_atomic(handoff, document.encode('utf-8'))
+    opener = shutil.which('xdg-open')
+    if opener is None:
+        raise LaunchError('未找到默认浏览器打开工具 xdg-open。')
+    try:
+        result = subprocess.run([opener, os.fspath(handoff)], timeout=15, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise LaunchError('默认浏览器无法打开。请检查浏览器设置后重试。') from error
+    if result.returncode != 0:
+        raise LaunchError('默认浏览器无法打开。请检查浏览器设置后重试。')
+
+
+def retry_or_quit(message: str, *, alternate: bool = False, detail: str | None = None) -> str:
+    """Ask once whether to retry, switch a conflicting port, or quit."""
+    binary = shutil.which('zenity')
+    if binary is None:
+        return 'quit'
+    text = f'{message}\n\n{detail}' if detail else message
+    options = [('retry', '重试')]
+    if alternate:
+        options.append(('alternate', '换端口'))
+    args = [binary, '--list', '--radiolist', '--title=DeepSeek Harness', '--text', text,
+            '--column=选择', '--column=操作', '--hide-column=1', '--print-column=1',
+            '--width=440', '--height=220']
+    for index, (value, label) in enumerate(options):
+        args.extend(['TRUE' if index == 0 else 'FALSE', value, label])
+    try:
+        result = subprocess.run(args, check=False, timeout=60, text=True, capture_output=True)
+    except (OSError, subprocess.TimeoutExpired):
+        return 'quit'
+    if result.returncode != 0:
+        return 'quit'
+    selected = result.stdout.strip()
+    return selected if selected in {value for value, _label in options} else 'quit'
+
+
+def start_progress() -> subprocess.Popen[bytes] | None:
+    """Show startup feedback; closing it never cancels the service start."""
+    binary = shutil.which('zenity')
+    if binary is None:
+        return None
+    try:
+        process = subprocess.Popen(
+            [binary, '--progress', '--pulsate', '--auto-close', '--no-cancel',
+             '--title=DeepSeek Harness', '--text=正在启动 DeepSeek Harness…', '--width=440'],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except OSError as error:
+        raise LaunchError('无法显示启动状态。') from error
+    if process.stdin is not None:
+        with contextlib.suppress(OSError):
+            process.stdin.write(b'10\n')
+            process.stdin.flush()
+    return process
+
+
+def close_progress(progress: subprocess.Popen[bytes] | None) -> None:
+    if progress is None:
+        return
+    if progress.stdin is not None:
+        with contextlib.suppress(OSError):
+            progress.stdin.write(b'100\n')
+            progress.stdin.flush()
+            progress.stdin.close()
+    try:
+        progress.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        progress.terminate()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            progress.wait(timeout=1)
+
+
+def run_launch(paths: Paths) -> None:
+    progress: subprocess.Popen[bytes] | None = None
+    progress_started = False
+
+    def begin_progress() -> None:
+        nonlocal progress, progress_started
+        if not progress_started:
+            progress = start_progress()
+            progress_started = True
+
+    try:
+        paths.create()
+        # Feedback belongs outside the lock: concurrent clicks wait for the
+        # in-flight attempt instead of appearing frozen for up to 105 seconds.
+        begin_progress()
+        with launch_lock(paths, timeout=ready_timeout() + 15):
+            state = service_state()
+            if state.active_state in {'activating', 'reloading'}:
+                raise LaunchError('DeepSeek Harness 正在启动，请稍后重试。')
+            if state.active_state == 'deactivating':
+                raise LaunchError('DeepSeek Harness 正在停止，请稍后重试。')
+            identity = state.identity
+            record = validate_record(paths.ready, identity)
+            if identity is not None and record is None:
+                result = systemctl(['stop', SERVICE], timeout=ready_timeout())
+                if result.returncode != 0:
+                    raise LaunchError('DeepSeek Harness 正在停止或启动记录已失效，请稍后重试。')
+                wait_for_stopped(time.monotonic() + ready_timeout())
+            if record is None:
+                record = start_service(paths)
+            open_ready(paths, record)
+    finally:
+        close_progress(progress)
+
+
+def launch(paths: Paths) -> None:
+    """Run one user-visible attempt, with at most one explicit retry."""
+    for attempt in range(2):
+        try:
+            run_launch(paths)
+            return
+        except LaunchError as error:
+            message = str(error)
+            detail = None
+            if '端口 ' in message and '占用' in message:
+                detail = '会自动选择新端口；历史仍然保留，但请在重新打开后重新选择原来的会话。'
+            if attempt == 0:
+                action = retry_or_quit(message, alternate=detail is not None, detail=detail)
+                if action == 'retry':
+                    continue
+                if action == 'alternate':
+                    save_port(paths, 0)
+                    continue
+            raise LaunchError(message) from error
+
+
+def zenity_error(message: str) -> None:
+    binary = shutil.which('zenity')
+    if binary is None:
+        print(f'DeepSeek Harness: {message}', file=sys.stderr)
+        return
+    try:
+        subprocess.run([binary, '--error', '--title=DeepSeek Harness', '--text', message, '--width=440'],
+                       check=False, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        print(f'DeepSeek Harness: {message}', file=sys.stderr)
+
+
+def show_error(message: str) -> None:
+    zenity_error(message)
+
+
+class Log:
+    """Append output privately, redacting bearer tokens across read boundaries."""
+
+    _TOKEN = re.compile(rb'([?&]token=)([A-Za-z0-9_-]+)')
+    _MARKERS = (b'?token=', b'&token=')
+    _TOKEN_CHARS = frozenset(b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-')
+    _MARKER_TAIL = max(len(marker) for marker in _MARKERS) - 1
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(path.parent, 0o700)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        os.fchmod(fd, 0o600)
+        self.file = os.fdopen(fd, 'r+b', buffering=0)
+        # Remove tokens left by older builds without losing the rest of the diagnostics.
+        existing = self.file.read(LOG_LIMIT + 65536)
+        self.file.seek(0)
+        self.file.truncate(0)
+        self.file.write(self._redact(existing))
+        self.file.seek(0, os.SEEK_END)
+        self.pending = b''
+        self.redacting = False
+        self.streams: dict[int, tuple[bytes, bool]] = {}
+
+    @classmethod
+    def _redact(cls, data: bytes) -> bytes:
+        return cls._TOKEN.sub(rb'\1<redacted>', data)
+
+    def _flush(self, final: bool) -> None:
+        while self.pending or final:
+            if self.redacting:
+                cut = 0
+                while cut < len(self.pending) and self.pending[cut] in self._TOKEN_CHARS:
+                    cut += 1
+                self.pending = self.pending[cut:]
+                if not self.pending:
+                    break
+                self.redacting = False
+            found = [(index, marker) for marker in self._MARKERS
+                     if (index := self.pending.find(marker)) >= 0]
+            if found:
+                index, marker = min(found)
+                end = index + len(marker)
+                self.file.write(self.pending[:end] + b'<redacted>')
+                self.pending = self.pending[end:]
+                self.redacting = True
+                continue
+            if final:
+                self.file.write(self.pending)
+                self.pending = b''
+                break
+            keep = 0
+            for marker in self._MARKERS:
+                for length in range(min(self._MARKER_TAIL, len(self.pending)), 0, -1):
+                    if self.pending.endswith(marker[:length]):
+                        keep = max(keep, length)
+                        break
+            cut = len(self.pending) - keep
+            if cut:
+                self.file.write(self.pending[:cut])
+                self.pending = self.pending[cut:]
+            break
+        if self.file.tell() > LOG_LIMIT:
+            self.file.truncate(0)
+            self.file.seek(0)
+
+    def write(self, chunk: bytes, stream: int = 1) -> None:
+        self.pending, self.redacting = self.streams.get(stream, (b'', False))
+        self.pending += chunk
+        self._flush(final=False)
+        self.streams[stream] = self.pending, self.redacting
+
+    def close(self) -> None:
+        for self.pending, self.redacting in self.streams.values():
+            if self.pending:
+                self._flush(final=True)
+        self.file.close()
+
+
+def serve(paths: Paths) -> int:
+    """Run the unit's supervised official Web process."""
+    paths.create()
+    invocation = os.environ.get('INVOCATION_ID', '')
+    if not invocation:
+        raise LaunchError('服务缺少 INVOCATION_ID，必须由 systemd 启动。')
+    desired = read_port(paths)
+    if desired is not None and not port_free(desired):
+        raise LaunchError(f'端口 {desired} 已被其他程序占用。不会停止该程序。')
+    log = Log(paths.log)
+    child: subprocess.Popen[bytes] | None = None
+    stopping = False
+
+    def stop(signum: int, _frame: object) -> None:
+        nonlocal stopping
+        stopping = True
+        if child is not None and child.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                child.send_signal(signum)
+
+    old_term = signal.signal(signal.SIGTERM, stop)
+    old_int = signal.signal(signal.SIGINT, stop)
+    try:
+        port = desired if desired is not None else 0
+        args = [dsh_command(), 'web', '--host', '127.0.0.1', '--port', str(port), '--no-open']
+        with open(os.devnull, 'rb') as stdin:
+            child = subprocess.Popen(args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        ready = None
+        buffers = {1: b'', 2: b''}
+        selector = selectors.DefaultSelector()
+        assert child.stdout is not None and child.stderr is not None
+        selector.register(child.stdout, selectors.EVENT_READ, 1)
+        selector.register(child.stderr, selectors.EVENT_READ, 2)
+        deadline = time.monotonic() + ready_timeout()
+
+        def drain(events: list[tuple[Any, int]]) -> None:
+            nonlocal ready
+            for key, _mask in events:
+                chunk = os.read(key.fileobj.fileno(), 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                log.write(chunk, key.data)
+                buffers[key.data] += chunk
+                while b'\n' in buffers[key.data]:
+                    line, buffers[key.data] = buffers[key.data].split(b'\n', 1)
+                    if key.data == 1 and ready is None:
+                        candidate = parse_ready(line.decode('utf-8', 'replace'), port)
+                        if candidate is not None:
+                            ready = candidate
+                            write_atomic(paths.ready, json.dumps(candidate.record(), separators=(',', ':')).encode())
+                            save_port(paths, candidate.port)
+                            notify('READY=1\nSTATUS=DeepSeek Harness is ready')
+                if len(buffers[key.data]) > 8192:
+                    buffers[key.data] = b''
+
+        while not stopping:
+            if child.poll() is not None:
+                raise LaunchError('DeepSeek Harness Web 进程已退出。')
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise LaunchError('服务未能在 90 秒内就绪。')
+            drain(selector.select(min(POLL, remaining)))
+            if ready is not None:
+                break
+        if stopping:
+            return 0
+        notify('READY=1\nSTATUS=DeepSeek Harness is ready')
+        while child.poll() is None and not stopping:
+            drain(selector.select(POLL))
+        return 0 if stopping else 1
+    finally:
+        remove_generation(paths.ready, invocation, handoff_path(paths, invocation))
+        signal.signal(signal.SIGTERM, old_term)
+        signal.signal(signal.SIGINT, old_int)
+        log.close()
+        if child is not None and child.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                child.terminate()
+            try:
+                child.wait(timeout=STOP_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+
+
+def stop_service() -> None:
+    if not zenity_confirm_stop():
+        return
+    state = service_state()
+    if state.active_state in {'', 'inactive', 'failed'}:
+        return
+    result = systemctl(['stop', SERVICE], timeout=45)
+    if result.returncode != 0:
+        raise LaunchError('停止 DeepSeek Harness 失败，请稍后重试。')
+
+
+def zenity_confirm_stop() -> bool:
+    binary = shutil.which('zenity')
+    if binary is None:
+        return False
+    try:
+        return subprocess.run(
+            [binary, '--question', '--title=DeepSeek Harness', '--text',
+             '停止 DeepSeek Harness 会中断正在运行的任务。继续吗？', '--width=440'],
+            check=False, timeout=60,
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    paths = Paths()
+    if args == ['--serve']:
+        try:
+            return serve(paths)
+        except (LaunchError, OSError) as error:
+            message = str(error) if isinstance(error, LaunchError) else 'DeepSeek Harness Web 服务失败。'
+            print(f'DeepSeek Harness: {message}', file=sys.stderr)
+            return 1
+    try:
+        if args == ['--stop']:
+            stop_service()
+            return 0
+        if args:
+            raise LaunchError('用法：dsh-launch [--serve|--stop]')
+        launch(paths)
+        return 0
+    except (LaunchError, OSError) as error:
+        message = str(error) if isinstance(error, LaunchError) else 'DeepSeek Harness 启动失败。'
+        show_error(message)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

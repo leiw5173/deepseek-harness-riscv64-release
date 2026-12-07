@@ -1,0 +1,650 @@
+diff --git a/native/system/docs/support-matrix.md b/native/system/docs/support-matrix.md
+index c499a73b..c37e2a24 100644
+--- a/native/system/docs/support-matrix.md
++++ b/native/system/docs/support-matrix.md
+@@ -4,11 +4,14 @@
+ |---|---|---|
+ | linux-x64 | ubuntu-24.04 | static Landlock executable; glibc and musl system.node |
+ | linux-arm64 | ubuntu-24.04-arm | static Landlock executable; glibc and musl system.node |
++| linux-riscv64 | local RISC-V build (scripts/debian) | static Landlock executable; glibc and musl system.node |
+ | darwin-x64 | macos-15-intel | system.node |
+ | darwin-arm64 | macos-latest | system.node |
+ 
+ The stable Node-API v8 addon is built once per platform/libc and exercised by CI under Node 20, 22, 24, and 26. macOS builds target 11.0 or later. Linux binding selection uses the running Node process's libc; the static launcher serves both libc variants.
+ 
++The RISC-V platform is marked `debianOnly` and is built by `scripts/debian/build-native.py`. It has no GitHub-hosted runner or upstream npm publication.
++
+ Landlock additionally requires an enforcing Linux kernel. The functional probe determines full, partial, or unusable enforcement; kernel version alone is not an availability guarantee.
+ 
+ Windows has neither a Landlock launcher nor this POSIX addon. The Harness retains its existing Windows semaphore implementation. Other CPU/OS combinations have no published platform package: Landlock probes unusable, and flock acquisition rejects. New platform support requires a native builder and installed-artifact verification.
+diff --git a/native/system/packages/entry/package.json b/native/system/packages/entry/package.json
+index 24c5992f..65e88b27 100644
+--- a/native/system/packages/entry/package.json
++++ b/native/system/packages/entry/package.json
+@@ -41,6 +41,7 @@
+     "@deepseek-ai/node-addon-system-darwin-arm64": "workspace:~",
+     "@deepseek-ai/node-addon-system-darwin-x64": "workspace:~",
+     "@deepseek-ai/node-addon-system-linux-arm64": "workspace:~",
++    "@deepseek-ai/node-addon-system-linux-riscv64": "workspace:~",
+     "@deepseek-ai/node-addon-system-linux-x64": "workspace:~"
+   }
+ }
+diff --git a/native/system/scripts/assemble-prebuilds.mjs b/native/system/scripts/assemble-prebuilds.mjs
+index 1be3be74..6248e2f6 100644
+--- a/native/system/scripts/assemble-prebuilds.mjs
++++ b/native/system/scripts/assemble-prebuilds.mjs
+@@ -11,7 +11,7 @@
+ 
+ import fs from 'node:fs';
+ import path from 'node:path';
+-import { platformDirs, root, verifyPlatformBinaries } from './repo.mjs';
++import { releasePlatformDirs, root, verifyPlatformBinaries } from './repo.mjs';
+ 
+ const artifactRoot = path.resolve(process.argv[2] || '.release/prebuild-artifacts');
+ 
+@@ -19,7 +19,7 @@ if (!fs.existsSync(artifactRoot)) {
+   throw new Error(`prebuild artifact directory does not exist: ${artifactRoot}`);
+ }
+ 
+-const platforms = platformDirs().map((dir) => path.basename(dir));
++const platforms = releasePlatformDirs().map((dir) => path.basename(dir));
+ 
+ for (const name of platforms) {
+   const binDir = path.join(root, 'packages', name, 'bin');
+@@ -44,7 +44,7 @@ for (const artifactName of fs.readdirSync(artifactRoot)) {
+   }
+ }
+ 
+-for (const dir of platformDirs()) {
++for (const dir of releasePlatformDirs()) {
+   const metadata = JSON.parse(fs.readFileSync(path.join(root, dir, 'prebuilds.json'), 'utf8'));
+   for (const binary of metadata.binaries) {
+     if (binary.kind === 'static-musl') fs.chmodSync(path.join(root, dir, binary.path), 0o755);
+diff --git a/native/system/scripts/github-matrix.mjs b/native/system/scripts/github-matrix.mjs
+index 312d2fea..551d7e32 100644
+--- a/native/system/scripts/github-matrix.mjs
++++ b/native/system/scripts/github-matrix.mjs
+@@ -9,7 +9,7 @@
+  */
+ 
+ import path from 'node:path';
+-import { platformDirs, readJson, root } from './repo.mjs';
++import { releasePlatformDirs, readJson, root } from './repo.mjs';
+ 
+ /** GitHub runner per prebuilds.json `platform` value — native builders only, no cross toolchain. */
+ const RUNNERS = {
+@@ -28,7 +28,7 @@ function runnerFor(platform) {
+ }
+ 
+ function platformManifests() {
+-  return platformDirs().map((dir) => ({
++  return releasePlatformDirs().map((dir) => ({
+     dir,
+     name: path.basename(dir),
+     prebuilds: readJson(path.join(root, dir, 'prebuilds.json')),
+diff --git a/native/system/scripts/pack-release.mjs b/native/system/scripts/pack-release.mjs
+index 4a6e5b11..b27f90ef 100644
+--- a/native/system/scripts/pack-release.mjs
++++ b/native/system/scripts/pack-release.mjs
+@@ -18,7 +18,7 @@ import fs from 'node:fs';
+ import os from 'node:os';
+ import path from 'node:path';
+ import { spawnSync } from 'node:child_process';
+-import { entryDirs, platformDirs, readJson, root } from './repo.mjs';
++import { entryDirs, platformDirs, releasePlatformDirs, readJson, root } from './repo.mjs';
+ 
+ const args = process.argv.slice(2);
+ const currentPlatformOnly = args.includes('--current-platform-only');
+@@ -90,7 +90,7 @@ try {
+   fs.rmSync(destination, { recursive: true, force: true });
+   fs.mkdirSync(destination, { recursive: true });
+ 
+-  const dirs = [...(currentPlatformOnly ? hostPlatformDirs() : platformDirs()), ...entryDirs()];
++  const dirs = [...(currentPlatformOnly ? hostPlatformDirs() : releasePlatformDirs()), ...entryDirs()];
+   const platformSet = new Set(platformDirs());
+   const publishOrder = [];
+   for (const dir of dirs) {
+diff --git a/native/system/scripts/repo.mjs b/native/system/scripts/repo.mjs
+index ceb1de6f..181c7112 100644
+--- a/native/system/scripts/repo.mjs
++++ b/native/system/scripts/repo.mjs
+@@ -15,7 +15,7 @@ export const root = fileURLToPath(new URL('..', import.meta.url));
+ const packagesRoot = path.join(root, 'packages');
+ 
+ /** ELF `e_machine` (offset 18, little-endian) per platform-package `cpu` value. */
+-const E_MACHINE = { x64: 62, arm64: 183 };
++const E_MACHINE = { x64: 62, arm64: 183, riscv64: 243 };
+ 
+ export function readJson(file) {
+   return JSON.parse(fs.readFileSync(file, 'utf8'));
+@@ -29,6 +29,11 @@ export function platformDirs() {
+     .map((name) => path.join('packages', name));
+ }
+ 
++/** Platform packages that upstream npm publishes: the ones its own CI builds. */
++export function releasePlatformDirs() {
++  return platformDirs().filter((dir) => readJson(path.join(root, dir, 'prebuilds.json')).debianOnly !== true);
++}
++
+ /** Entry packages: every other `packages/<name>` with a `package.json`. */
+ export function entryDirs() {
+   return fs.readdirSync(packagesRoot)
+@@ -52,7 +57,8 @@ export function verifyPlatformBinaries(packageDir) {
+   const prebuilds = readJson(path.join(packageDir, 'prebuilds.json'));
+   const cpu = manifest.cpu?.[0];
+   const os = manifest.os?.[0];
+-  if (!(cpu in E_MACHINE) || !['linux', 'darwin'].includes(os)) {
++  if (!(cpu in E_MACHINE) || !['linux', 'darwin'].includes(os)
++    || (os === 'darwin' && cpu === 'riscv64')) {
+     throw new Error(`${manifest.name}: unsupported or missing os/cpu metadata`);
+   }
+   if (prebuilds.platform !== `${os}-${cpu}`) {
+diff --git a/native/system/scripts/verify-release.mjs b/native/system/scripts/verify-release.mjs
+index f09faa7b..3ed6715f 100644
+--- a/native/system/scripts/verify-release.mjs
++++ b/native/system/scripts/verify-release.mjs
+@@ -8,7 +8,7 @@
+  */
+ 
+ import path from 'node:path';
+-import { packageDirs, platformDirs, readJson, root, verifyPlatformBinaries } from './repo.mjs';
++import { packageDirs, releasePlatformDirs, readJson, root, verifyPlatformBinaries } from './repo.mjs';
+ 
+ const TAG_PREFIX = 'refs/tags/node-addon-system-v';
+ 
+@@ -42,7 +42,7 @@ function verifyVersions() {
+ }
+ 
+ function verifyPrebuilds() {
+-  for (const dir of platformDirs()) {
++  for (const dir of releasePlatformDirs()) {
+     const { name, count } = verifyPlatformBinaries(path.join(root, dir));
+     console.log(`Verified ${name}: ${count} binaries`);
+   }
+diff --git a/native/system/test/package-matrix.test.js b/native/system/test/package-matrix.test.js
+index 12ea4c30..78e2d85e 100644
+--- a/native/system/test/package-matrix.test.js
++++ b/native/system/test/package-matrix.test.js
+@@ -5,7 +5,17 @@ import path from 'node:path';
+ import { test } from 'node:test';
+ import { spawnSync } from 'node:child_process';
+ import { fileURLToPath } from 'node:url';
+-import { verifyPlatformBinaries } from '../scripts/repo.mjs';
++import { verifyPlatformBinaries, releasePlatformDirs } from '../scripts/repo.mjs';
++
++test('the local-only RISC-V package does not require a GitHub-hosted runner', () => {
++  assert.equal(releasePlatformDirs().length, 4);
++  assert.equal(releasePlatformDirs().includes('packages/linux-riscv64'), false);
++  const script = fileURLToPath(new URL('../scripts/github-matrix.mjs', import.meta.url));
++  const result = spawnSync(process.execPath, [script, 'ci'], { encoding: 'utf8' });
++  assert.equal(result.status, 0, result.stderr);
++  assert.deepEqual(JSON.parse(result.stdout).include.map(row => row.platform).sort(),
++    ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64']);
++});
+ 
+ test('the real Landlock subpath imports without platform packages or dlopen, while the root is unexported', { timeout: 120_000 }, (t) => {
+   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'system-landlock-entry-'));
+@@ -72,7 +82,7 @@ function fixture(t, { platform = 'linux', arch = 'x64', kind = 'node-api' } = {}
+     bytes[4] = 2;
+     bytes[5] = 1;
+     bytes.writeUInt16LE(executable ? 2 : 3, 16);
+-    bytes.writeUInt16LE(arch === 'x64' ? 62 : 183, 18);
++    bytes.writeUInt16LE({ x64: 62, arm64: 183, riscv64: 243 }[arch], 18);
+   } else {
+     bytes.writeUInt32LE(0xfeedfacf, 0);
+     bytes.writeUInt32LE(arch === 'x64' ? 0x01000007 : 0x0100000c, 4);
+@@ -91,7 +101,7 @@ function fixture(t, { platform = 'linux', arch = 'x64', kind = 'node-api' } = {}
+ }
+ 
+ for (const platform of ['linux', 'darwin']) {
+-  for (const arch of ['x64', 'arm64']) {
++  for (const arch of platform === 'linux' ? ['x64', 'arm64', 'riscv64'] : ['x64', 'arm64']) {
+     test(`accepts ${platform}-${arch} addon metadata and header`, (t) => {
+       assert.equal(verifyPlatformBinaries(fixture(t, { platform, arch }).dir).count, 1);
+     });
+@@ -102,6 +112,17 @@ test('accepts the Linux static launcher format', (t) => {
+   assert.equal(verifyPlatformBinaries(fixture(t, { kind: 'static-musl' }).dir).count, 1);
+ });
+ 
++test('accepts the RISC-V static launcher format', (t) => {
++  assert.equal(verifyPlatformBinaries(fixture(t, { arch: 'riscv64', kind: 'static-musl' }).dir).count, 1);
++});
++
++test('rejects an ARM addon in a RISC-V package', (t) => {
++  const f = fixture(t, { arch: 'riscv64' });
++  f.bytes.writeUInt16LE(183, 18);
++  fs.writeFileSync(f.file, f.bytes);
++  assert.throws(() => verifyPlatformBinaries(f.dir), /ELF architecture/);
++});
++
+ for (const [name, change, expected] of [
+   ['unknown platform', (f) => { f.manifest.os = ['win32']; }, /os\/cpu/],
+   ['mismatched platform', (f) => { f.spec.platform = 'linux-arm64'; }, /disagrees/],
+diff --git a/native/system/packages/linux-riscv64/README.i18n.yaml b/native/system/packages/linux-riscv64/README.i18n.yaml
+new file mode 100644
+index 00000000..412dc623
+--- /dev/null
++++ b/native/system/packages/linux-riscv64/README.i18n.yaml
+@@ -0,0 +1,10 @@
++# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
++# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
++# After editing either side, bring the other along and re-record with:
++#   pnpm run verify-translation-pairing --write native/system/packages/linux-riscv64/README.md
++/:
++  en: 2a692083966f72d5
++  zh: 125b5c71aac60a6b
++/deepseek-ai-node-addon-system-linux-riscv64:
++  en: e56f1652c3bd3ab5
++  zh: 30ddeff9828180f3
+diff --git a/native/system/packages/linux-riscv64/README.md b/native/system/packages/linux-riscv64/README.md
+new file mode 100644
+index 00000000..fce1f310
+--- /dev/null
++++ b/native/system/packages/linux-riscv64/README.md
+@@ -0,0 +1,11 @@
++---
++description: "Prebuilt Landlock launcher and POSIX flock addons for Linux riscv64."
++kind: "package-library"
++---
++# @deepseek-ai/node-addon-system-linux-riscv64
++
++English | [中文](README.zh.md)
++
++This platform package contains the static musl executable `bin/landlock-run` and Node-API v8 addons `bin/glibc/system.node` and `bin/musl/system.node`. The entry chooses the addon matching the running Node process's libc; the Landlock executable serves both libc systems.
++
++The package contains no JavaScript or installation build script. Platform prepack checks complete payloads, ELF architecture, Node-API exports, and launcher executability; see the workspace [support matrix](../../docs/support-matrix.md).
+diff --git a/native/system/packages/linux-riscv64/README.zh.md b/native/system/packages/linux-riscv64/README.zh.md
+new file mode 100644
+index 00000000..2d4109a2
+--- /dev/null
++++ b/native/system/packages/linux-riscv64/README.zh.md
+@@ -0,0 +1,11 @@
++---
++description: "Linux riscv64 的 Landlock 启动器与 POSIX flock 预构建插件。"
++kind: "package-library"
++---
++# @deepseek-ai/node-addon-system-linux-riscv64
++
++[English](README.md) | 中文
++
++该平台包包含静态 musl 可执行文件 `bin/landlock-run`，以及 Node-API v8 插件 `bin/glibc/system.node` 和 `bin/musl/system.node`。入口根据 Node 进程使用的 libc 选择插件；两种 libc 系统共用 Landlock 可执行文件。
++
++包内没有 JavaScript 或安装时构建脚本。打包前检查完整文件、ELF 架构、Node-API 导出及启动器执行权限；参见工作区[支持矩阵](../../docs/support-matrix.md)。
+diff --git a/native/system/packages/linux-riscv64/package.json b/native/system/packages/linux-riscv64/package.json
+new file mode 100644
+index 00000000..46cff006
+--- /dev/null
++++ b/native/system/packages/linux-riscv64/package.json
+@@ -0,0 +1,17 @@
++{
++  "name": "@deepseek-ai/node-addon-system-linux-riscv64",
++  "version": "0.1.2",
++  "description": "Linux riscv64 system binaries: static Landlock launcher and glibc/musl Node-API flock addons",
++  "repository": {
++    "type": "git",
++    "url": "git+https://github.com/deepseek-ai/deepseek-harness.git",
++    "directory": "native/system/packages/linux-riscv64"
++  },
++  "os": ["linux"],
++  "cpu": ["riscv64"],
++  "files": ["README.md", "bin/", "prebuilds.json"],
++  "scripts": {"prepack": "node ../../scripts/verify-launcher-binary.mjs"},
++  "engines": {"node": ">=20"},
++  "license": "BSD-3-Clause",
++  "publishConfig": {"access": "public"}
++}
+diff --git a/native/system/packages/linux-riscv64/prebuilds.json b/native/system/packages/linux-riscv64/prebuilds.json
+new file mode 100644
+index 00000000..4188684e
+--- /dev/null
++++ b/native/system/packages/linux-riscv64/prebuilds.json
+@@ -0,0 +1,9 @@
++{
++  "platform": "linux-riscv64",
++  "debianOnly": true,
++  "binaries": [
++    {"tool": "landlock-run", "kind": "static-musl", "path": "bin/landlock-run"},
++    {"tool": "flock", "kind": "node-api", "napi": 8, "libc": "glibc", "path": "bin/glibc/system.node"},
++    {"tool": "flock", "kind": "node-api", "napi": 8, "libc": "musl", "path": "bin/musl/system.node"}
++  ]
++}
+diff --git a/scripts/debian/build-native.py b/scripts/debian/build-native.py
+new file mode 100644
+index 00000000..7e3272ae
+--- /dev/null
++++ b/scripts/debian/build-native.py
+@@ -0,0 +1,175 @@
++#!/usr/bin/python3
++"""Rebuild the staged runtime's native addons for glibc/RV64GC.
++
++Adapted from the SpacemiT Debian recipe (deepseek-harness 0.2.1~rc.2-2) for this
++side-by-side 0.2.2-rc.5 port. Two differences:
++
++* The Node major/ABI checks and the require-builtin output directory follow the
++  Node binary on PATH instead of being pinned to Node 22 / ABI 127.
++* koffi keeps its vendor riscv64 prebuild when that loads; the Debian package
++  rebuilds it from source, which is not required for a workspace build.
++"""
++import os
++from pathlib import Path
++import re
++import shutil
++import subprocess
++
++ROOT = Path(__file__).resolve().parents[2]
++BUILD = ROOT / os.environ.get('DSH_BUILD_DIR', 'debian/build')
++STAGING = BUILD / 'runtime'
++ARCH = os.environ.get('DEB_HOST_ARCH', 'riscv64')
++if ARCH != 'riscv64':
++    raise SystemExit('only the riscv64 target is supported')
++
++NODE = shutil.which('node')
++if NODE is None:
++    raise SystemExit('node is not on PATH')
++NODE_VERSION = subprocess.check_output([NODE, '-p', 'process.versions.node'], text=True).strip()
++NODE_ABI = subprocess.check_output([NODE, '-p', 'process.versions.modules'], text=True).strip()
++NODE_ARCH = subprocess.check_output([NODE, '-p', 'process.arch'], text=True).strip()
++NODE_MAJOR = NODE_VERSION.split('.')[0]
++if NODE_ARCH != ARCH:
++    raise SystemExit(f'the Node on PATH is {NODE_ARCH}, not {ARCH}')
++
++CC = os.environ.get('CC', 'cc')
++CXX = os.environ.get('CXX', 'c++')
++MUSL_CC = os.environ.get('MUSL_CC', 'musl-gcc')
++HEADERS = Path(os.environ.get(
++    'NODE_INCLUDE_DIR', str(Path(NODE).resolve().parent.parent / 'include/node')))
++if not re.search(rf'^#define NODE_MAJOR_VERSION {NODE_MAJOR}$',
++                 (HEADERS / 'node_version.h').read_text(), re.M):
++    raise SystemExit(f'{HEADERS} does not hold Node {NODE_MAJOR} headers')
++print(f'Node {NODE_VERSION} (ABI {NODE_ABI}) headers: {HEADERS}')
++
++
++def run(args, **kwargs):
++    subprocess.run([str(arg) for arg in args], check=True, **kwargs)
++
++
++def is_riscv64_elf(binary):
++    data = binary.read_bytes()
++    return data[:6] == b'\x7fELF\x02\x01' and int.from_bytes(data[18:20], 'little') == 243
++
++
++# --- node-addon-system: Landlock launcher and flock addons -------------------
++platform = STAGING / 'node_modules/@deepseek-ai/node-addon-system-linux-riscv64'
++source = ROOT / 'native/system/packages/entry/src'
++platform.mkdir(parents=True, exist_ok=True)
++for name in ['package.json', 'prebuilds.json', 'README.md']:
++    original = ROOT / 'native/system/packages/linux-riscv64' / name
++    if not (platform / name).exists() or not os.path.samefile(original, platform / name):
++        shutil.copy2(original, platform / name)
++for libc, compiler in [('glibc', CC), ('musl', MUSL_CC)]:
++    output = platform / f'bin/{libc}/system.node'
++    output.parent.mkdir(parents=True, exist_ok=True)
++    run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC',
++         '-fvisibility=hidden', '-DNAPI_VERSION=8', '-I', HEADERS, '-shared',
++         source / 'flock.c', '-o', output])
++run([MUSL_CC, '-std=c11', '-Os', '-Wall', '-Wextra', '-Werror', '-static', '-s',
++     source / 'main.c', '-o', platform / 'bin/landlock-run'])
++run(['node', ROOT / 'native/system/scripts/verify-launcher-binary.mjs'], cwd=platform)
++
++# --- node-addon-require-builtin ----------------------------------------------
++narb = BUILD / 'require-builtin'
++shutil.rmtree(narb, ignore_errors=True)
++shutil.copytree(ROOT / 'native-deps/require-builtin', narb)
++probe = narb / 'packages/native/src/runtime_probe'
++shutil.copy2(ROOT / 'scripts/debian/riscv64-getter.h', probe / 'riscv64-getter.h')
++if 'decode_riscv64_getter' not in (probe / 'platform.cc').read_text():
++    run(['patch', '-p1', '-i', ROOT / 'scripts/debian/narb-riscv64.patch'], cwd=narb)
++api = ROOT / 'native-deps/node-addon-api'
++if not (api / 'napi.h').is_file():
++    raise SystemExit('missing node-addon-api 8.9.0 build headers')
++(narb / 'node_modules').mkdir(exist_ok=True)
++link = narb / 'node_modules/node-addon-api'
++if link.is_symlink():
++    link.unlink()
++if not link.exists():
++    link.symlink_to(api.resolve(), target_is_directory=True)
++env = {**os.environ, 'NARB_BACKEND': 'nodeabi', 'NARB_PRODUCT': 'require-builtin',
++       'CXX': CXX, 'NODE_INCLUDE_DIR': HEADERS, 'NODE_JS_PUBLIC_INCLUDE_DIRS': HEADERS}
++run(['node', ROOT / 'node_modules/tsx/dist/cli.mjs', narb / 'scripts/build.ts'], env=env)
++outputs = list((narb / 'packages/require-builtin/entry/build/nodeabi').glob('*/require_builtin.node'))
++if len(outputs) != 1:
++    raise SystemExit('require-builtin build output is not unique')
++# Upstream names the directory after the build host; the ELF check below confirms the arch.
++build_tag = f'node-v{NODE_ABI}-linux-{NODE_ARCH}-gnu'
++if outputs[0].parent.name != build_tag:
++    raise SystemExit(f'require-builtin output ABI {outputs[0].parent.name} != {build_tag}')
++manifest = STAGING / 'node_modules/node-addon-require-builtin'
++destination = manifest / f'build/nodeabi/node-v{NODE_ABI}-linux-riscv64-gnu'
++destination.mkdir(parents=True, exist_ok=True)
++shutil.copy2(outputs[0], destination / 'require_builtin.node')
++narb_binary = destination / 'require_builtin.node'
++
++# --- node-pty -----------------------------------------------------------------
++checked = [platform / 'bin/glibc/system.node', narb_binary]
++pty = STAGING / 'node_modules/node-pty'
++if pty.is_dir():
++    api = pty / 'node_modules/node-addon-api'
++    if not api.exists():
++        api = STAGING / 'node_modules/node-addon-api'
++    output = pty / 'build/Release/pty.node'
++    output.parent.mkdir(parents=True, exist_ok=True)
++    run([CXX, '-shared', '-fPIC', '-std=c++17', '-O2', '-fstack-protector-strong',
++         f'-ffile-prefix-map={ROOT}=.',
++         '-DNAPI_VERSION=8', '-DNODE_ADDON_API_CPP_EXCEPTIONS', '-DNODE_GYP_MODULE_NAME=pty',
++         '-I', HEADERS, '-I', api, pty / 'src/unix/pty.cc', '-lutil', '-o', output])
++    checked.append(output)
++    # Do not carry other architectures' PTY prebuilds into the riscv64 runtime.
++    shutil.rmtree(pty / 'prebuilds', ignore_errors=True)
++else:
++    print('node-pty is not part of the staged closure; skipping')
++
++# --- koffi --------------------------------------------------------------------
++koffi = STAGING / 'node_modules/koffi'
++prebuilt = STAGING / 'node_modules/@koromix/koffi-linux-riscv64'
++koffi_binary = None
++if prebuilt.is_dir():
++    try:
++        run([NODE, '-e', "const k = require('koffi'); if (typeof k.load !== 'function') process.exit(1)"],
++            cwd=STAGING)
++        koffi_binary = sorted(prebuilt.rglob('*.node'))[0]
++        print(f'koffi: keeping the vendor prebuild {koffi_binary.relative_to(STAGING)}')
++    except (subprocess.CalledProcessError, IndexError):
++        print('koffi: the vendor prebuild did not load; rebuilding from source')
++        shutil.rmtree(prebuilt)
++if koffi_binary is None:
++    build = ROOT / 'debian/build/koffi'
++    build.mkdir(parents=True, exist_ok=True)
++    module = re.search(r'var FIND_CNOKE_CMAKE = `(.*?)`;', (koffi / 'cnoke.cjs').read_text(), re.S)
++    if module is None:
++        raise SystemExit('koffi is missing its official CNoke CMake module')
++    (build / 'FindCNoke.cmake').write_text(
++        module[1].replace('\\$', '$').encode('ascii').decode('unicode_escape'))
++    run(['cmake', '-S', koffi / 'src/koffi', '-B', build, '-DCMAKE_BUILD_TYPE=Release',
++         f'-DCMAKE_C_COMPILER={CC}', f'-DCMAKE_CXX_COMPILER={CXX}', f'-DCMAKE_MODULE_PATH={build}',
++         f'-DNODE_JS_INCLUDE_DIRS={koffi / "vendor/node-api-headers/include"}',
++         '-DNODE_JS_EXECPATH=' + NODE,
++         '-DCMAKE_SYSTEM_NAME=Linux', '-DCMAKE_SYSTEM_PROCESSOR=riscv64'])
++    run(['cmake', '--build', build, '-j2'])
++    binaries = list(build.rglob('koffi.node'))
++    if len(binaries) != 1:
++        raise SystemExit('koffi build output is not unique')
++    # koffi derives this directory name from the Node binary's float ABI (e_flags & 6).
++    flags = int.from_bytes(Path(NODE).read_bytes()[0x30:0x34], 'little') & 6
++    suffix = {0: '', 2: 'f', 4: 'd', 6: 'q'}[flags]
++    destination = koffi / f'build/koffi/linux_riscv64{suffix}'
++    destination.mkdir(parents=True, exist_ok=True)
++    if binaries[0] != destination / 'koffi.node':
++        shutil.copy2(binaries[0], destination / 'koffi.node')
++    koffi_binary = destination / 'koffi.node'
++checked.append(koffi_binary)
++
++# --- ripgrep and verification --------------------------------------------------
++rg = STAGING / 'node_modules/@vscode/ripgrep-linux-riscv64/bin/rg'
++if not rg.is_file():
++    raise SystemExit('missing the official RISC-V ripgrep platform package')
++checked.append(rg)
++for binary in checked:
++    if not is_riscv64_elf(binary):
++        raise SystemExit(f'not a RISC-V ELF64: {binary}')
++print('RISC-V native modules built and verified:')
++for binary in checked:
++    print(f'  {binary.relative_to(STAGING)}')
+diff --git a/scripts/debian/narb-riscv64.patch b/scripts/debian/narb-riscv64.patch
+new file mode 100644
+index 00000000..a3e25b52
+--- /dev/null
++++ b/scripts/debian/narb-riscv64.patch
+@@ -0,0 +1,30 @@
++--- a/packages/native/src/runtime_probe/platform.cc
+++++ b/packages/native/src/runtime_probe/platform.cc
++@@ -1,5 +1,7 @@
++ #include "helper.h"
++ #include "parser.h"
+++#include "riscv64-getter.h"
+++#include "platform.h"
++
++ namespace esplus::node::require_builtin {
++
++@@ -12,6 +14,19 @@
++   return ParseLinuxArm64BuiltinModuleRequireGetterOffset(getter);
++ #elif defined(__linux__) && defined(__x86_64__)
++   return ParseLinuxX64BuiltinModuleRequireGetterOffset(getter);
+++#elif defined(__linux__) && defined(__riscv) && __riscv_xlen == 64
+++  size_t offset = 0;
+++  if (!IsPlatformReadableRange(getter, 20)
+++      || !decode_riscv64_getter(static_cast<const uint8_t*>(getter), 20, offset)) {
+++    return Result<GetterPattern>::Failure(Status::Failure(
+++        ProbeStatus::kUnsupportedNoGetter,
+++        "unrecognized RV64GC builtin_module_require getter"));
+++  }
+++  GetterPattern pattern;
+++  pattern.offset = offset;
+++  pattern.pattern = "linux-riscv64 ld-a0-[this-a0]";
+++  pattern.call_mode = GetterCallMode::kDirectReturn;
+++  return Result<GetterPattern>::Ok(pattern);
++ #elif defined(__linux__)
++   return Result<GetterPattern>::Failure(Status::Failure(
++       ProbeStatus::kUnsupportedNoGetter,
+diff --git a/scripts/debian/riscv64-getter-test.cc b/scripts/debian/riscv64-getter-test.cc
+new file mode 100644
+index 00000000..3f38ff7b
+--- /dev/null
++++ b/scripts/debian/riscv64-getter-test.cc
+@@ -0,0 +1,26 @@
++#include "riscv64-getter.h"
++#include <array>
++#include <cassert>
++
++int main() {
++  // The real getter instructions from the RISC-V Node binaries this port targets
++  // (Node 24.23.0 linux-riscv64 and Bianbu Node 22).
++  std::array<uint8_t, 20> code = {0x41, 0x11, 0x22, 0xe0, 0x06, 0xe4, 0x00, 0x08,
++      0xa2, 0x60, 0x02, 0x64, 0x03, 0x35, 0x05, 0x20, 0x41, 0x01, 0x82, 0x80};
++  size_t offset = 0;
++  assert(decode_riscv64_getter(code.data(), code.size(), offset) && offset == 512);
++  assert(!decode_riscv64_getter(code.data(), 19, offset));
++  for (size_t i : {size_t(0), size_t(12), size_t(19)}) {
++    code[i] ^= 1;
++    assert(!decode_riscv64_getter(code.data(), code.size(), offset));
++    code[i] ^= 1;
++  }
++  code[15] = 0x80;
++  assert(!decode_riscv64_getter(code.data(), code.size(), offset));
++  for (uint32_t displacement : {0u, 1u, 2040u}) {
++    const uint32_t instruction = 0x00053503 | (displacement << 20);
++    for (size_t i = 0; i < 4; ++i) code[12 + i] = uint8_t(instruction >> (8 * i));
++    assert(decode_riscv64_getter(code.data(), code.size(), offset) == (displacement == 2040));
++    if (displacement == 2040) assert(offset == 2040);
++  }
++}
+diff --git a/scripts/debian/riscv64-getter.h b/scripts/debian/riscv64-getter.h
+new file mode 100644
+index 00000000..a7840659
+--- /dev/null
++++ b/scripts/debian/riscv64-getter.h
+@@ -0,0 +1,20 @@
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++// Recognizes the RV64GC builtin_module_require getter emitted by the RISC-V Node
++// builds this port targets (Bianbu Node 22 and Node 24.23.0 share these bytes).
++// A distribution that changes its compiler must extend the instruction samples.
++inline bool decode_riscv64_getter(const uint8_t* code, size_t size, size_t& offset) {
++  constexpr uint8_t frame[] = {0x41, 0x11, 0x22, 0xe0, 0x06, 0xe4, 0x00, 0x08, 0xa2, 0x60, 0x02, 0x64};
++  constexpr uint8_t tail[] = {0x41, 0x01, 0x82, 0x80};
++  if (size < 20 || std::memcmp(code, frame, sizeof(frame)) != 0
++      || std::memcmp(code + 16, tail, sizeof(tail)) != 0) return false;
++  const uint32_t instruction = uint32_t(code[12]) | (uint32_t(code[13]) << 8)
++      | (uint32_t(code[14]) << 16) | (uint32_t(code[15]) << 24);
++  // LD a0, imm(a0): accept only a positive, pointer-aligned field displacement.
++  if ((instruction & 0x000fffff) != 0x00053503) return false;
++  offset = instruction >> 20;
++  return offset > 0 && offset < 2048 && offset % sizeof(uint64_t) == 0;
++}
+diff --git a/scripts/debian/stage-runtime.ts b/scripts/debian/stage-runtime.ts
+new file mode 100644
+index 00000000..00abec5f
+--- /dev/null
++++ b/scripts/debian/stage-runtime.ts
+@@ -0,0 +1,59 @@
++/** Assemble the official CLI/Web dependency closure for a system Node installation. */
++import { spawnSync } from 'node:child_process'
++import { copyFile, glob, readFile, rm, stat, writeFile } from 'node:fs/promises'
++import { resolve, join } from 'node:path'
++import { pathToFileURL } from 'node:url'
++import { pnpmInvocation, restoreLegacyHoists } from '../executable-packaging.ts'
++import { deduplicateStagedWorkspacePackages, materializeStagedLinks } from '../build-exe-for-python-sdk-staging.ts'
++
++const root = resolve(import.meta.dirname, '../..')
++const buildDirectory = resolve(root, process.env.DSH_BUILD_DIR ?? 'debian/build')
++const staging = join(buildDirectory, 'runtime')
++const cacheDirectory = process.env.DSH_PNPM_CACHE
++const proxy = process.env.HTTPS_PROXY
++await rm(staging, { recursive: true, force: true })
++const [command, args] = pnpmInvocation([
++  '--filter', 'dsh-python-runtime-closure', 'deploy', '--prod', '--config.inject-workspace-packages=true',
++  '--ignore-scripts', '--config.cpu=riscv64',
++  ...(proxy === undefined ? ['--offline'] : []), '--config.side-effects-cache=false',
++  '--store-dir', process.env.DSH_PNPM_STORE ?? resolve(root, 'npm-deps/store'),
++  ...(cacheDirectory === undefined ? [] : [`--config.cache-dir=${cacheDirectory}`]),
++  ...(proxy === undefined ? [] : [`--config.https-proxy=${proxy}`]),
++  '--config.allow-unused-patches=true', '--trust-lockfile', '--config.node-linker=hoisted',
++  '--config.link-workspace-packages=true',
++  '--config.hoist-workspace-packages=false', staging,
++])
++const result = spawnSync(command, args, { cwd: root, stdio: 'inherit' })
++if (result.error) throw result.error
++if (result.status !== 0) throw new Error(`Debian runtime deploy failed: ${result.status}`)
++await restoreLegacyHoists(staging, join(root, 'python/sdk-runtime/node_modules'))
++await materializeStagedLinks(staging)
++await deduplicateStagedWorkspacePackages(staging, staging)
++const modulesYaml = join(staging, 'node_modules', '.modules.yaml')
++const modules = JSON.parse(await readFile(modulesYaml, 'utf8')) as { storeDir?: unknown }
++if (typeof modules.storeDir === 'string') modules.storeDir = 'store'
++const workspaceFilePrefix = pathToFileURL(root).href + '/'
++const portableModules = JSON.stringify(modules, null, 2)
++  .replaceAll(workspaceFilePrefix, 'file:')
++  .replaceAll('//' + root + '/', './')
++if (portableModules.includes(root)) {
++  throw new Error('Debian runtime .modules.yaml contains the build path')
++}
++await writeFile(modulesYaml, portableModules + '\n')
++for await (const file of glob('**/*.js', { cwd: staging })) {
++  const path = join(staging, file)
++  if (!(await stat(path)).isFile()) continue
++  const text = await readFile(path, 'utf8')
++  const cleaned = text.replace(/^[ \t]*\/\/#region [^\n]*$/gm, line => line.replaceAll(`${root}/`, './'))
++  if (cleaned.includes(`${root}/`)) throw new Error(`Debian runtime contains a build path: ${file}`)
++  if (cleaned !== text) await writeFile(path, cleaned)
++}
++for await (const file of glob(['**/.eslintrc', '**/.eslintrc.js', '**/.eslintrc.yml', '**/.npmignore'], { cwd: staging })) {
++  await rm(join(staging, file))
++}
++// The deploy copies these into the payload; the packaged runtime never carried them.
++for (const file of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
++  await rm(join(staging, file), { force: true })
++}
++await copyFile(join(root, 'python/sdk-runtime/runtime-bootstrap.mjs'), join(staging, 'runtime-bootstrap.mjs'))
++console.log(`Debian runtime assembled: ${staging}`)

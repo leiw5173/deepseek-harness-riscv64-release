@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s nullglob
+
+if [[ $# != 4 ]]; then
+  printf 'Usage: %s UPSTREAM_TAG UPSTREAM_COMMIT REVISION OUTPUT_DIR\n' "$0" >&2
+  exit 2
+fi
+tag=$1
+commit=$2
+revision=$3
+cd "$4"
+debs=(deepseek-harness_*_riscv64.deb)
+[[ ${#debs[@]} == 1 && "$commit" =~ ^[0-9a-f]{40}$ && "$revision" =~ ^[1-9][0-9]*$ ]]
+deb=${debs[0]}
+version=${tag#dsh-v}
+deb_version="${version/-/\~}-$revision"
+release="$tag-bianbu.$revision"
+[[ "$deb" == "deepseek-harness_${deb_version}_riscv64.deb" ]]
+grep -Fx "Verified installed package $deb_version on riscv64" "$deb.verify.log"
+sha256sum --check --strict "$deb.sha256"
+python3 - "$deb.build.json" "$commit" "$deb_version" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    manifest = json.load(stream)
+assert manifest["upstream_commit"] == sys.argv[2]
+assert manifest["debian_version"] == sys.argv[3]
+assert manifest["suite"] == "resolute" and manifest["architecture"] == "riscv64"
+PY
+
+channel=(--latest=false)
+if [[ "$version" == *-* ]]; then
+  channel=(--prerelease --latest=false)
+else
+  releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+    --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+  latest=true
+  while IFS= read -r published; do
+    if [[ "$published" =~ ^dsh-v([0-9]+\.[0-9]+\.[0-9]+)-bianbu\.([0-9]+)$ ]] &&
+      dpkg --compare-versions "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}" gt "$deb_version"; then
+      latest=false
+      break
+    fi
+  done <<< "$releases"
+  channel=("--latest=$latest")
+fi
+gh release create "$release" "$deb" "$deb.sha256" "$deb.build.json" "$deb.verify.log" \
+  --target "${GITHUB_SHA:?Set the packaging repository commit}" "${channel[@]}" \
+  --title "DeepSeek Harness $version for Bianbu riscv64" \
+  --notes "Upstream [$tag](https://github.com/deepseek-ai/deepseek-harness/releases/tag/$tag) at `$commit`. Debian package `$deb_version`, verified on riscv64 Bianbu Resolute."

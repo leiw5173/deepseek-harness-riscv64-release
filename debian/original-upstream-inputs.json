@@ -1,0 +1,20 @@
+{
+  "harness": {
+    "repository": "https://github.com/deepseek-ai/deepseek-harness",
+    "tag": "dsh-v0.2.1-rc.2",
+    "commit": "687f282e8625c6b8d11ff58211a90524be2e4317"
+  },
+  "requireBuiltin": {
+    "repository": "https://github.com/deepseek-ai/dsh-node-addon-require-builtin",
+    "version": "0.1.9",
+    "commit": "a58d3599a2e551d7d706d1ff796c9fd4bbaff63c"
+  },
+  "nodeAddonApi": {
+    "version": "8.9.0",
+    "sha256": "19b87e2ce3a77fec0121ac97d7db088aae28aacfff481adab50d5f61b70e68f4"
+  },
+  "pnpm": {
+    "version": "11.28.5",
+    "sha256": "1ef4e447a68713656064f3f174c0f44719960a043a3fe2299169d08cf1dbf8ee"
+  }
+}

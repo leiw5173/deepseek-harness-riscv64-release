@@ -1,0 +1,151 @@
+#!/usr/bin/python3
+"""Stop the exact packaged user service before Debian replaces its runtime files."""
+
+from __future__ import annotations
+
+import os
+import pwd
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+SERVICE = 'deepseek-harness-web.service'
+SYSTEMCTL = '/usr/bin/systemctl'
+CGROUP_ROOT = Path('/sys/fs/cgroup')
+
+
+class LifecycleError(RuntimeError):
+    """One safe, user-facing lifecycle failure."""
+
+
+@dataclass(frozen=True)
+class Account:
+    """A local account whose private systemd manager may own the unit."""
+
+    name: str
+    uid: int
+    home: Path
+
+
+def accounts() -> list[Account]:
+    """Return real local login accounts, never services or the nobody user."""
+    result = []
+    for entry in pwd.getpwall():
+        if entry.pw_uid < 1000 or entry.pw_uid == 65534:
+            continue
+        if entry.pw_shell in {'/bin/false', '/usr/sbin/nologin', '/sbin/nologin'}:
+            continue
+        result.append(Account(entry.pw_name, entry.pw_uid, Path(entry.pw_dir)))
+    return result
+
+
+def manager_command(account: Account, *args: str) -> list[str]:
+    """Address one user's manager without borrowing the caller's desktop session."""
+    return [
+        SYSTEMCTL,
+        f'--machine={account.name}@.host',
+        '--user',
+        *args,
+    ]
+
+
+def run(account: Account, *args: str, timeout: float = 45) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        manager_command(account, *args),
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def state(account: Account) -> tuple[str, str, int]:
+    """Read ActiveState, InvocationID and MainPID from one exact user unit."""
+    result = run(
+        account,
+        'show',
+        SERVICE,
+        '--property=ActiveState',
+        '--property=InvocationID',
+        '--property=MainPID',
+        timeout=15,
+    )
+    if result.returncode != 0:
+        raise LifecycleError(f'无法访问 {account.name} 的 systemd 用户管理器。')
+    values = {}
+    for line in result.stdout.splitlines():
+        key, separator, value = line.partition('=')
+        if separator:
+            values[key] = value.strip()
+    try:
+        pid = int(values.get('MainPID', '0'))
+    except ValueError:
+        pid = 0
+    return values.get('ActiveState', ''), values.get('InvocationID', ''), pid
+
+
+def cgroup_active(account: Account) -> bool:
+    """Detect the exact unit under this account's user slice when its manager cannot answer."""
+    user_slice = CGROUP_ROOT / 'user.slice' / f'user-{account.uid}.slice'
+    if not user_slice.is_dir():
+        return False
+    try:
+        candidates = user_slice.rglob(SERVICE)
+        for candidate in candidates:
+            if candidate.name != SERVICE or not candidate.is_dir():
+                continue
+            try:
+                if (candidate / 'cgroup.procs').read_text(encoding='ascii').strip():
+                    return True
+            except OSError:
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def stop(account: Account) -> None:
+    """Stop only the named unit and wait for systemd to finish deactivation."""
+    try:
+        active, _invocation, _pid = state(account)
+    except (LifecycleError, OSError, subprocess.TimeoutExpired):
+        if cgroup_active(account):
+            raise LifecycleError(f'{account.name} 的 DeepSeek Harness 服务可能仍在运行。')
+        return
+    if active in {'', 'inactive', 'failed'}:
+        if cgroup_active(account):
+            raise LifecycleError(f'{account.name} 的 DeepSeek Harness cgroup 仍占用进程。')
+        return
+    try:
+        result = run(account, 'stop', SERVICE)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise LifecycleError(f'停止 {account.name} 的 DeepSeek Harness 服务超时。') from error
+    if result.returncode != 0:
+        raise LifecycleError(f'停止 {account.name} 的 DeepSeek Harness 服务失败。')
+    final, _invocation, _pid = state(account)
+    if final not in {'', 'inactive', 'failed'} or cgroup_active(account):
+        raise LifecycleError(f'{account.name} 的 DeepSeek Harness 服务未能安全停止。')
+
+
+def stop_all() -> None:
+    """Stop this package unit for every reachable local login account."""
+    for account in accounts():
+        stop(account)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if args != ['stop']:
+        print('usage: dsh-maintainer stop', file=sys.stderr)
+        return 2
+    try:
+        stop_all()
+    except LifecycleError as error:
+        print(f'deepseek-harness: {error}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

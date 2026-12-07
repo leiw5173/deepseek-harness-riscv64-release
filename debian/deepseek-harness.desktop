@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=DeepSeek Harness
+Name[zh_CN]=DeepSeek Harness
+Comment=Open DeepSeek Harness in your browser
+Comment[zh_CN]=在浏览器中使用 DeepSeek Harness
+Exec=/usr/bin/dsh-launch
+Icon=deepseek-harness
+Terminal=false
+Categories=Development;
+StartupNotify=false
+Actions=Stop;
+
+[Desktop Action Stop]
+Name=Stop DeepSeek Harness
+Name[zh_CN]=停止 DeepSeek Harness
+Exec=/usr/bin/dsh-launch --stop
