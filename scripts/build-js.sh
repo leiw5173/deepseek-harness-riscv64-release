@@ -11,7 +11,7 @@ commit=$2
 mkdir -p -- "$3"
 output=$(realpath -e -- "$3")
 [[ "$tag" =~ ^dsh-v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ && "$commit" =~ ^[0-9a-f]{40}$ ]]
-work=$(mktemp -d "$output/.js-build.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/dsh-js-build.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
 git -C "$work" init -q

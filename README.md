@@ -27,7 +27,14 @@ gh run watch
 
 ## 手动构建和验收
 
-将 `k3-build-inputs` 和本仓库的代码传到 K3，在仓库目录运行以下命令。构建和安装测试写入 `out`，无需管理员权限。
+可以从 GitHub Actions 下载 `k3-build-inputs`，也可以在有网的 Linux x64 构建机上运行同一个构建脚本。x64 构建机需要 Node.js 24.23.0、Git、curl、Python 3 和带 C 标准库头文件的编译器。
+
+```bash
+python3 scripts/discover.py --tag dsh-v0.2.2-rc.5
+bash scripts/build-js.sh dsh-v0.2.2-rc.5 9c2670d3bce5275e0d1610272958121af87787bb inputs
+```
+
+将 `inputs` 和本仓库的代码传到 K3，在仓库目录运行以下命令。构建和安装测试写入 `out`，无需管理员权限。
 
 ```bash
 bash scripts/build-riscv64.sh inputs 1 out
