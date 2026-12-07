@@ -13,6 +13,7 @@ RestartSec=15
 Environment=HOME=/var/lib/dsh-release-agent
 Environment=TMPDIR=/var/lib/dsh-release-agent/tmp
 Environment=RUNNER_TOOL_CACHE=/var/lib/dsh-release-agent/runner/_tool
+EnvironmentFile=-/etc/default/dsh-release-runner
 UnsetEnvironment=WSL_INTEROP WSLENV
 NoNewPrivileges=true
 ProtectSystem=strict
