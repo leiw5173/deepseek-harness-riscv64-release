@@ -57,7 +57,9 @@ else
   done <<< "$releases"
   channel=("--latest=$latest")
 fi
+printf -v notes 'Upstream [%s](https://github.com/deepseek-ai/deepseek-harness/releases/tag/%s) at `%s`. Debian package `%s`, verified on riscv64 Bianbu Resolute.' \
+  "$tag" "$tag" "$commit" "$deb_version"
 gh release create "$release" "$deb" "$deb.sha256" "$deb.build.json" "$deb.verify.log" \
   --target "${GITHUB_SHA:?Set the packaging repository commit}" "${channel[@]}" \
   --title "DeepSeek Harness $version for Bianbu riscv64" \
-  --notes "Upstream [$tag](https://github.com/deepseek-ai/deepseek-harness/releases/tag/$tag) at `$commit`. Debian package `$deb_version`, verified on riscv64 Bianbu Resolute."
+  --notes "$notes"

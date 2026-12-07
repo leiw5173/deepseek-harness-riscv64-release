@@ -150,7 +150,7 @@ jobs:
           name: verified-riscv64-deb
           path: out
       - env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.BIANBU_RELEASE_TOKEN || github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.discover.outputs.tag }}
           COMMIT: ${{ needs.discover.outputs.commit }}

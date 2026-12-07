@@ -48,6 +48,8 @@ done
 
 ## 发给用户
 
+发布任务默认使用 GitHub Actions 的工作流令牌，权限为 `contents: write`。如果仓库策略阻止此令牌创建 Release，可把仅限本仓库且具备 Contents 写权限的发布令牌保存在 `BIANBU_RELEASE_TOKEN`。现有验收产物也可以用已登录的 `gh release create` 发布，附上摘要、构建清单和验收日志。
+
 从相应的 GitHub Release 下载 `.deb` 与同名 `.sha256`。离线设备可以先在有网机器下载，再把文件复制到 K3。核对摘要后，可以用 `sudo apt install ./deepseek-harness_<版本>_riscv64.deb` 升级。
 
 `scripts/stage-apt.sh` 可把已验收的包组装成签名 APT 快照。发布时传入签名密钥指纹和独立目标目录，再将快照上传到发行渠道。预览包用 `resolute-preview`，正式包用 `resolute`。Bianbu 官方渠道需要发行方的仓库发布权限。
