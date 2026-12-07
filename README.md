@@ -27,6 +27,8 @@ gh run watch
 
 ## 手动构建和验收
 
+可通过 `DSH_NPM_REGISTRY` 选择构建机可访问的 npm 镜像。pnpm 仍按冻结锁文件校验包。设置 `DSH_REGISTRY_CACHE` 后，相同锁文件可复用下载缓存。
+
 可以从 GitHub Actions 下载 `k3-build-inputs`，也可以在有网的 Linux x64 构建机上运行同一个构建脚本。x64 构建机需要 Node.js 24.23.0、Git、curl、Python 3 和带 C 标准库头文件的编译器。
 
 ```bash

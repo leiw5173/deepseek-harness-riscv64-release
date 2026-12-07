@@ -45,13 +45,21 @@ supportedArchitectures:
   cpu: [x64, riscv64]
   libc: [glibc]
 YAML
-node "$npm_execpath" install --frozen-lockfile --ignore-scripts --store-dir "$work/registry-store" --config.side-effects-cache=false
+store_parent="$work"
+if [[ -n "${DSH_REGISTRY_CACHE:-}" ]]; then
+  digest=$(sha256sum < pnpm-lock.yaml)
+  store_parent="$DSH_REGISTRY_CACHE/${digest%% *}"
+  mkdir -p -- "$store_parent"
+fi
+node "$npm_execpath" install --frozen-lockfile --ignore-scripts --prefer-offline \
+  --registry "${DSH_NPM_REGISTRY:-https://registry.npmjs.org}" --store-dir "$store_parent/registry-store" \
+  --config.side-effects-cache=false --config.fetch-timeout=90000 --config.fetch-retries=2
 node "$npm_execpath" run build:artifacts
 node "$npm_execpath" run build:check
 
 git restore --worktree pnpm-workspace.yaml
 python3 "$root/scripts/artifact-archive.py" "$work" "$output/source-and-js.tar.gz"
-tar -C "$work" -cf "$output/registry-store.tar" registry-store
+tar -C "$store_parent" -cf "$output/registry-store.tar" registry-store
 printf '%s\n' "$commit" > "$output/upstream.commit"
 printf '%s\n' "$tag" > "$output/upstream.tag"
 (cd "$output"; sha256sum -- node-riscv64.tar.xz pnpm.tgz node-addon-api.tgz require-builtin.tar.gz \
