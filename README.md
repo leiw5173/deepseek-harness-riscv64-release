@@ -56,4 +56,10 @@ done
 
 GitHub 下载文件名以点代替 Debian 版本中的 `~`。校验文件使用实际下载名，包内版本保留 Debian 的版本排序。
 
-`scripts/stage-apt.sh` 可把已验收的包组装成签名 APT 快照。发布时传入签名密钥指纹和独立目标目录，再将快照上传到发行渠道。预览包用 `resolute-preview`，正式包用 `resolute`。Bianbu 官方渠道需要发行方的仓库发布权限。
+`scripts/stage-apt.sh` 可把已验收的包组装成自建软件源的签名 APT 快照。发布时传入签名密钥指纹和独立目标目录。预览包用 `resolute-preview`，正式包用 `resolute`。
+
+### Bianbu 社区软件源
+
+Bianbu 的 `bianbu-community` 软件源接受社区开发者向 `experimental` 上传软件包。上传者在进迭开发者平台登记 GPG 公钥，使用 `debsign` 签署 `.changes`，再用 `dput` 上传。首次提交通常同时包含 Debian 源码包和 riscv64 `.deb`，入库需管理员审核。接收端启用社区软件源后即可用 APT 安装或升级。[Bianbu 软件包托管文档](https://www.spacemit.com/community/document/info?lang=en&nodepath=software%2FSDK%2Fbianbu%2Fdevelopment%2Fdak.md)
+
+当前工作流发布到私有 GitHub Releases。接入社区软件源需要补齐 Debian 源码包与 `.changes` 产物，并配置已登记的签名密钥和上传步骤。
