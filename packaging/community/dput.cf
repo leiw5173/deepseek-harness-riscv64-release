@@ -1,0 +1,6 @@
+[bianbu]
+fqdn                    = ftp.upload.spacemit.com
+incoming                = /UploadQueue/
+login                   = anonymous
+method                  = ftp
+allowed_distributions   = (experimental)

@@ -1,0 +1,16 @@
+The orig tarball is the upstream DeepSeek Harness Git archive. The file
+debian/upstream records the tag and commit. The Debian tarball contains the
+packaging recipe and the RISC-V patch under debian/bridge.
+
+Build the portable CLI and Web assets on a networked Linux x64 machine with
+Node.js 24.23.0. Use the tag from line 1 and commit from line 2 of
+debian/upstream:
+
+  bash debian/bridge/scripts/build-js.sh TAG COMMIT /path/to/inputs
+
+That script prepares a checksummed offline input directory with the pinned
+toolchain, npm store, patched source, CLI and Web output. Copy the directory
+to a riscv64 Bianbu Resolute build machine alongside the extracted source.
+Install the Build-Depends and build with:
+
+  DSH_BUILD_INPUTS=/absolute/path/to/inputs dpkg-buildpackage -B -us -uc

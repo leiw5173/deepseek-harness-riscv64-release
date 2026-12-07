@@ -1,0 +1,20 @@
+#!/usr/bin/make -f
+
+include /usr/share/dpkg/pkg-info.mk
+
+.PHONY: build build-arch build-indep clean binary binary-arch binary-indep
+
+build: build-arch
+build-arch:
+	test -n "$(DSH_BUILD_INPUTS)"
+	sed -n '2p' debian/upstream | cmp - "$(DSH_BUILD_INPUTS)/upstream.commit"
+
+binary: binary-arch
+binary-arch: build-arch
+	bash debian/bridge/scripts/build-riscv64.sh "$(DSH_BUILD_INPUTS)" "$(DEB_VERSION_REVISION)" ..
+	dpkg-distaddfile "$(DEB_SOURCE)_$(DEB_VERSION)_riscv64.deb" devel optional
+
+clean:
+	rm -f debian/files
+
+build-indep binary-indep:
