@@ -12,6 +12,7 @@ revision=$3
 cd "$4"
 debs=(deepseek-harness_*_riscv64.deb)
 [[ ${#debs[@]} == 1 && "$commit" =~ ^[0-9a-f]{40}$ && "$revision" =~ ^[1-9][0-9]*$ ]]
+[[ "$tag" =~ ^dsh-v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
 deb=${debs[0]}
 version=${tag#dsh-v}
 deb_version="${version/-/\~}-$revision"
@@ -29,6 +30,16 @@ assert manifest["upstream_commit"] == sys.argv[2]
 assert manifest["debian_version"] == sys.argv[3]
 assert manifest["suite"] == "resolute" and manifest["architecture"] == "riscv64"
 PY
+
+existing=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+  --jq ".[] | select(.tag_name == \"$release\") | .draft")
+if [[ "$existing" == false ]]; then
+  printf 'Release %s already published.\n' "$release"
+  exit 0
+elif [[ "$existing" == true ]]; then
+  printf 'An unpublished draft exists for %s. Check its assets before retrying.\n' "$release" >&2
+  exit 1
+fi
 
 channel=(--latest=false)
 if [[ "$version" == *-* ]]; then

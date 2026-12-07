@@ -25,7 +25,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: bianbu-release
+  group: bianbu-release-${{ inputs.staged_inputs != '' && 'staged' || 'upstream' }}
   cancel-in-progress: false
 
 jobs:
@@ -132,6 +132,9 @@ jobs:
 
   release:
     needs: [discover, riscv64]
+    concurrency:
+      group: bianbu-release-publish
+      cancel-in-progress: false
     permissions:
       contents: write
     if: >-
