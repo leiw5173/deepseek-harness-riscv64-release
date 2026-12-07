@@ -1,0 +1,28 @@
+[Unit]
+Description=DeepSeek Harness riscv64 release runner
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=dshrelease
+Group=dshrelease
+WorkingDirectory=/var/lib/dsh-release-agent/runner
+ExecStart=/var/lib/dsh-release-agent/runner/runsvc.sh
+Restart=always
+RestartSec=15
+Environment=HOME=/var/lib/dsh-release-agent
+Environment=TMPDIR=/var/lib/dsh-release-agent/tmp
+Environment=RUNNER_TOOL_CACHE=/var/lib/dsh-release-agent/runner/_tool
+UnsetEnvironment=WSL_INTEROP WSLENV
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+InaccessiblePaths=-/mnt -/media -/run/WSL -/run/user
+ReadWritePaths=/var/lib/dsh-release-agent
+
+[Install]
+WantedBy=multi-user.target

@@ -33,13 +33,18 @@ if [[ -n "$old" ]]; then
 fi
 dpkg-deb --fsys-tarfile "$deb" | tar -tf - | while IFS= read -r entry; do
   case "$entry" in
-    ./usr/*/) mkdir -p -- "$previous/${entry#./}" ;;
+    ./usr/*/)
+      [[ "$entry" != *'/../'* && "$entry" != *'/./'* ]] || exit 1
+      mkdir -p -- "$previous/${entry#./}"
+      ;;
   esac
 done
 
 # Overlay system files and isolate the package database, network, and user services.
 bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --unshare-net \
   --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run \
+  --tmpfs /home --tmpfs /root --tmpfs /srv --tmpfs /mnt --tmpfs /media \
+  --ro-bind "$deb" /tmp/package.deb --ro-bind "$project/scripts/check-web.py" /tmp/check-web.py \
   --overlay-src /usr --overlay-src "$previous/usr" --tmp-overlay /usr \
   --overlay-src /etc --tmp-overlay /etc \
   --overlay-src /var --overlay-src "$previous/var" --tmp-overlay /var --bind "$work/dpkg" /var/lib/dpkg \
@@ -61,6 +66,6 @@ bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --unshare-net \
     server=$!
     trap '\''kill "$server" 2>/dev/null || :; wait "$server" 2>/dev/null || :'\'' EXIT
     python3 "$smoke" web.log 35245
-  ' verify "$deb" "$expected" "$project/scripts/check-web.py"
+  ' verify /tmp/package.deb "$expected" /tmp/check-web.py
 
 printf 'Verified installed package %s on riscv64\n' "$expected"

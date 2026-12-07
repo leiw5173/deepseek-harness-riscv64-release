@@ -5,19 +5,19 @@
 ## 发布流程
 
 1. GitHub Actions 每小时检查官方预览版，每天检查正式版。也可以手动指定官方标签及 Debian 修订号。
-2. GitHub 托管的 Linux x64 runner 下载锁文件中的依赖并编译 CLI 与 Web。它将 JavaScript、源码、pnpm 依赖存储和经过摘要核验的 riscv64 工具链打成离线输入包。
-3. 带有 `k3-bridge` 标签的 Linux x64 runner 把输入包通过 SSH 发给 Bianbu K3。K3 离线编译原生扩展，并在隔离的系统目录和包数据库中安装 `.deb`，检查桌面入口、HTTP 页面及前端资源。
+2. 带有 `k3-bridge` 标签的 Linux x64 runner 下载锁文件中的依赖并编译 CLI 与 Web。它将 JavaScript、源码、pnpm 依赖存储和经过摘要核验的 riscv64 工具链打成离线输入包，经 SSH 直接发给 Bianbu K3。
+3. K3 离线编译原生扩展，并在隔离的系统目录和包数据库中安装 `.deb`，检查桌面入口、HTTP 页面及前端资源。构建账户的专用密钥只允许探测和构建，上传的代码在无网且限制文件访问的环境中运行，验收使用安装在 K3 上的固定脚本。
 4. 验收成功后发布 GitHub Release，附带安装包、SHA-256、构建清单和验收日志。预览版标记为 prerelease。上游补丁冲突、编译失败或验收失败会中止发布。
 
 原生扩展也按锁文件版本绑定源码提交。新增版本需要先核对源码和 ABI，再更新 `scripts/download-inputs.sh`。旧包重建时应增加 Debian 修订号。若上传中断留下 Release 草稿，检查草稿附件后再发布或清理。
 
 ## 接通构建机
 
-1. 准备一台能访问 GitHub 和 K3 的专用 Linux x64 runner，注册到本仓库并添加 `k3-bridge` 标签。为 runner 用户配置构建专用 SSH 密钥、K3 主机密钥和 SSH 别名。确认 `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes <别名> uname -m` 返回 `riscv64`。
-2. K3 需提供 Bianbu 4、C/C++ 编译器、`musl-gcc`、Python 3、`patch`、`rsync`、`dpkg` 和支持 `--tmp-overlay` 的 `bwrap`。额外工具链路径可以写在构建账户的 `~/dsh-builds/build-env.sh`。Koffi 无可用预编译件时需要 CMake 和 Ninja。要验证从指定旧版本升级，可在构建机镜像中装入该旧包及系统依赖。
+1. 准备一台能访问 GitHub 和 K3 的 Linux x64 runner，注册到本仓库并添加 `k3-bridge` 标签。为 runner 用户配置构建专用 SSH 密钥、K3 主机密钥和 SSH 别名。确认 `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes <别名> dsh-probe` 返回 `riscv64`。
+2. 在 K3 工作区的 `.scratch/github-k3-worker/control/` 安装 `ops/k3-ssh-worker.sh`、`verify-deb.sh` 和 `scripts/check-web.py`。在 K3 账户的 `authorized_keys` 中为专用公钥设置 `restrict` 和指定该脚本绝对路径的 `command`。K3 需提供 Bianbu 4、C/C++ 编译器、`musl-gcc`、Python 3、`patch`、`rsync`、`dpkg` 和支持 `--tmp-overlay` 的 `bwrap`。额外工具链配置放在构建目录的 `build-env.sh`。Koffi 无可用预编译件时需要 CMake 和 Ninja。
 3. 把仓库变量 `K3_BUILDER_SSH_HOST` 设为 SSH 别名。首次运行可以指定 `dsh-v0.2.2-rc.5`。变量为空时，手动运行仍可生成离线输入包，供本地传到 K3。
 
-如需把 K3 的构建目录放在已有工作区内，用 `K3_BUILDER_WORK_ROOT` 指定相对构建账户家目录的路径。工具链配置 `build-env.sh` 放在该目录下。
+WSL 部署可使用 `ops/dsh-release-runner.service`，在独立的 `dshrelease` 账户下运行。Windows 登录任务使用 `ops/keep-wsl-release.ps1` 保持 Ubuntu 在线，并为同一块 USB 开发板恢复 `127.0.0.1:2222` 的 SSH 转发。Windows 需保持已登录且在线，K3 需保持通电和连线。
 
 ```bash
 gh variable set K3_BUILDER_SSH_HOST --body k3-builder
@@ -48,7 +48,7 @@ done
 
 ## 发给用户
 
-发布任务默认使用 GitHub Actions 的工作流令牌，权限为 `contents: write`。如果仓库策略阻止此令牌创建 Release，可把仅限本仓库且具备 Contents 写权限的发布令牌保存在 `BIANBU_RELEASE_TOKEN`。现有验收产物也可以用已登录的 `gh release create` 发布，附上摘要、构建清单和验收日志。
+发布任务默认使用 GitHub Actions 的工作流令牌，权限为 `contents: write`。发布时核对构建提交仍在默认分支顶端。若分支在构建后推进，从新提交重新运行。仓库策略确实拒绝默认令牌时，可把仅限本仓库且具备 Contents 写权限的发布令牌保存在 `BIANBU_RELEASE_TOKEN`。
 
 从相应的 GitHub Release 下载 `.deb` 与同名 `.sha256`。离线设备可以先在有网机器下载，再把文件复制到 K3。核对摘要后，可以用 `sudo apt install ./deepseek-harness_<版本>_riscv64.deb` 升级。
 

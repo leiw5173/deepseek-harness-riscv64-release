@@ -41,6 +41,14 @@ elif [[ "$existing" == true ]]; then
   exit 1
 fi
 
+if [[ -n "${RELEASE_BRANCH:-}" ]]; then
+  head=$(gh api "repos/$GH_REPO/branches/$RELEASE_BRANCH" --jq .commit.sha)
+  if [[ "$head" != "${GITHUB_SHA:?Set the packaging repository commit}" ]]; then
+    printf 'The release branch advanced during the build. Build the release from the current default branch.\n' >&2
+    exit 1
+  fi
+fi
+
 channel=(--latest=false)
 if [[ "$version" == *-* ]]; then
   channel=(--prerelease --latest=false)
