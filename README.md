@@ -17,6 +17,8 @@
 2. K3 需提供 Bianbu 4、C/C++ 编译器、`musl-gcc`、Python 3、`patch`、`rsync`、`dpkg` 和支持 `--tmp-overlay` 的 `bwrap`。额外工具链路径可以写在构建账户的 `~/dsh-builds/build-env.sh`。Koffi 无可用预编译件时需要 CMake 和 Ninja。要验证从指定旧版本升级，可在构建机镜像中装入该旧包及系统依赖。
 3. 把仓库变量 `K3_BUILDER_SSH_HOST` 设为 SSH 别名。首次运行可以指定 `dsh-v0.2.2-rc.5`。变量为空时，手动运行仍可生成离线输入包，供本地传到 K3。
 
+如需把 K3 的构建目录放在已有工作区内，用 `K3_BUILDER_WORK_ROOT` 指定相对构建账户家目录的路径。工具链配置 `build-env.sh` 放在该目录下。
+
 ```bash
 gh variable set K3_BUILDER_SSH_HOST --body k3-builder
 gh workflow run release.yml -f upstream_tag=dsh-v0.2.2-rc.5 -f channel=preview
