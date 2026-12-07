@@ -21,7 +21,9 @@ PrivateTmp=true
 PrivateDevices=true
 ProtectKernelTunables=true
 ProtectControlGroups=true
-InaccessiblePaths=-/mnt -/media -/run/WSL -/run/user
+TemporaryFileSystem=/mnt:ro
+BindReadOnlyPaths=-/mnt/wsl/resolv.conf
+InaccessiblePaths=-/media -/run/WSL -/run/user
 ReadWritePaths=/var/lib/dsh-release-agent
 
 [Install]
