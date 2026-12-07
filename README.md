@@ -44,6 +44,8 @@ for deb in out/*.deb; do
 done
 ```
 
+也可以把本地生成的 `inputs` 放到 K3 构建目录下的 `staged/<目录名>`，手动运行工作流时填入 `staged_inputs` 和对应的官方标签。GitHub Actions 会核对标签、提交与摘要，再继续完成 K3 验收和发布。
+
 ## 发给用户
 
 从相应的 GitHub Release 下载 `.deb` 与同名 `.sha256`。离线设备可以先在有网机器下载，再把文件复制到 K3。核对摘要后，可以用 `sudo apt install ./deepseek-harness_<版本>_riscv64.deb` 升级。

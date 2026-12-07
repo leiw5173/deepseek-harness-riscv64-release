@@ -18,6 +18,9 @@ on:
         description: Debian revision. Increase when changing an already released package.
         type: string
         default: '1'
+      staged_inputs:
+        description: Optional directory name under the K3 build root's staged directory
+        type: string
 
 permissions:
   contents: read
@@ -72,7 +75,7 @@ jobs:
 
   javascript:
     needs: discover
-    if: needs.discover.outputs.needed == 'true' && (vars.K3_BUILDER_SSH_HOST != '' || github.event_name == 'workflow_dispatch')
+    if: needs.discover.outputs.needed == 'true' && inputs.staged_inputs == '' && (vars.K3_BUILDER_SSH_HOST != '' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -96,7 +99,10 @@ jobs:
 
   riscv64:
     needs: [discover, javascript]
-    if: vars.K3_BUILDER_SSH_HOST != ''
+    if: >-
+      ${{ !cancelled() && needs.discover.result == 'success' && needs.discover.outputs.needed == 'true'
+      && vars.K3_BUILDER_SSH_HOST != '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && (needs.javascript.result == 'success' || (inputs.staged_inputs != '' && needs.javascript.result == 'skipped')) }}
     runs-on: [self-hosted, linux, x64, k3-bridge]
     timeout-minutes: 45
     steps:
@@ -104,14 +110,18 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.staged_inputs == ''
         with:
           name: k3-build-inputs
           path: inputs
       - env:
           K3_HOST: ${{ vars.K3_BUILDER_SSH_HOST }}
           K3_BUILDER_WORK_ROOT: ${{ vars.K3_BUILDER_WORK_ROOT }}
+          K3_STAGED_INPUTS: ${{ inputs.staged_inputs }}
+          TAG: ${{ needs.discover.outputs.tag }}
+          COMMIT: ${{ needs.discover.outputs.commit }}
           REVISION: ${{ needs.discover.outputs.revision }}
-        run: bash scripts/run-k3.sh "$K3_HOST" inputs "$REVISION" out
+        run: bash scripts/run-k3.sh "$K3_HOST" inputs "$REVISION" out "$TAG" "$COMMIT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: verified-riscv64-deb
@@ -124,7 +134,9 @@ jobs:
     needs: [discover, riscv64]
     permissions:
       contents: write
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: >-
+      ${{ !cancelled() && needs.discover.result == 'success' && needs.riscv64.result == 'success'
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
