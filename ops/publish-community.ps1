@@ -5,6 +5,8 @@ param(
     [string]$Distro = 'Ubuntu',
     [string]$KeyHome = '/var/lib/dsh-bianbu-signing',
     [string]$Proxy,
+    [string]$LogPath,
+    [string]$LocalBundle,
     [long]$RunId,
     [switch]$Upload
 )
@@ -21,6 +23,7 @@ if ($Upload -and -not (Test-Path -LiteralPath (Join-Path $state 'enabled'))) {
     if ($RunId) { throw 'Public upload is paused pending Bianbu key registration.' }
     return
 }
+if ($LogPath) { Start-Transcript -LiteralPath $LogPath -Append | Out-Null }
 if ($Proxy) {
     $env:HTTP_PROXY = $Proxy
     $env:HTTPS_PROXY = $Proxy
@@ -41,11 +44,15 @@ $artifacts = & $Gh api "repos/$Repository/actions/runs/$RunId/artifacts" --jq '[
 if ($LASTEXITCODE -ne 0) { throw 'Could not verify the preparation artifact.' }
 if ($artifact -notin ($artifacts | ConvertFrom-Json)) { return }
 
-$folder = Join-Path $state "$RunId"
-New-Item -ItemType Directory -Force -Path $folder | Out-Null
-if (-not (Get-ChildItem -LiteralPath $folder -Filter '*.changes' -File)) {
-    & $Gh run download $RunId -R $Repository --name $artifact --dir $folder
-    if ($LASTEXITCODE -ne 0) { throw 'Could not download the verified preparation.' }
+if ($LocalBundle) {
+    $folder = (Resolve-Path -LiteralPath $LocalBundle).Path
+} else {
+    $folder = Join-Path $state "$RunId"
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    if (-not (Get-ChildItem -LiteralPath $folder -Filter '*.changes' -File)) {
+        & $Gh run download $RunId -R $Repository --name $artifact --dir $folder
+        if ($LASTEXITCODE -ne 0) { throw 'Could not download the verified preparation.' }
+    }
 }
 $list = @(Get-ChildItem -LiteralPath $folder -Filter '*.changes' -File)
 if ($list.Count -ne 1 -or $list[0].Name -notmatch '^deepseek-harness_(?<upstream>[0-9]+\.[0-9]+\.[0-9]+(?:~(?:alpha|beta|rc)\.[0-9]+)?)-(?<revision>[1-9][0-9]*)_riscv64\.changes$') {
@@ -65,7 +72,8 @@ $debAsset = @($releaseInfo.assets | Where-Object Name -EQ $debName.Replace('~', 
 if ($debAsset.Count -ne 1 -or $debAsset[0].digest -ne $digest) {
     throw 'The submission binary differs from the verified GitHub release.'
 }
-$receipt = Join-Path $folder $receiptName
+$receiptDirectory = Join-Path (Join-Path $state 'receipts') $release
+$receipt = Join-Path $receiptDirectory $receiptName
 if (-not $Upload -or -not (Test-Path -LiteralPath $receipt)) {
     $scriptPath = Join-Path $project 'scripts\submit-community-upload.sh'
     $linuxScript = & $wsl -d $Distro --exec wslpath -a $scriptPath
@@ -74,6 +82,7 @@ if (-not $Upload -or -not (Test-Path -LiteralPath $receipt)) {
     & $wsl -d $Distro -u root --exec /usr/bin/env "GNUPGHOME=$KeyHome" "BIANBU_UPLOAD_FINGERPRINT=$Fingerprint" /bin/bash $linuxScript $linuxChanges $mode
     if ($LASTEXITCODE -ne 0) { throw "Bianbu submission $mode failed." }
     if ($Upload) {
+        New-Item -ItemType Directory -Force -Path $receiptDirectory | Out-Null
         @{
             release = $release
             actions_run = $RunId

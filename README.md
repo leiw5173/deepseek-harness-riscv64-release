@@ -62,4 +62,12 @@ GitHub 下载文件名以点代替 Debian 版本中的 `~`。校验文件使用�
 
 Bianbu 的 `bianbu-community` 软件源接受社区开发者向 `experimental` 上传软件包。上传者在进迭开发者平台登记 GPG 公钥，使用 `debsign` 签署 `.changes`，再用 `dput` 上传。首次提交通常同时包含 Debian 源码包和 riscv64 `.deb`，入库需管理员审核。接收端启用社区软件源后即可用 APT 安装或升级。[Bianbu 软件包托管文档](https://www.spacemit.com/community/document/info?lang=en&nodepath=software%2FSDK%2Fbianbu%2Fdevelopment%2Fdak.md)
 
-当前工作流发布到私有 GitHub Releases。接入社区软件源需要补齐 Debian 源码包与 `.changes` 产物，并配置已登记的签名密钥和上传步骤。
+`community.yml` 从私有仓库中选择已通过 K3 验收并由 GitHub Actions 发布的版本。它按发布标签取出对应的打包代码，与官方原始源码一起生成 `.dsc`、源码归档、`.changes` 和已验收的 riscv64 `.deb`。工作流生成私有归档。正式提交由 `ops/publish-community.ps1` 调用本机 WSL 的 GPG 和 `dput` 完成，签名私钥保存在本机。
+
+```bash
+gh workflow run community.yml -f release_tag=dsh-v0.2.2-rc.5-bianbu.3
+```
+
+在 Windows 上用 `-RunId` 指定工作流运行编号，并传入 `-Gh` 和 `-Fingerprint` 做签名及模拟上传。GitHub 归档下载较慢时，可用 `-LocalBundle` 指定本机从同一已验收二进制生成的投稿目录。公钥登记后再开启真实上传。定时准备由仓库变量 `BIANBU_COMMUNITY_ENABLED` 控制，实际提交还需要本机 `.work/community/enabled` 文件和发布任务。首次提交收到 Bianbu 接收邮件后，检查 `experimental` 软件源是否已收录该版本。私有 GitHub 上的投稿回执表示文件已传到队列。
+
+当前 RC5 投稿文件已完成模拟上传验收。发布前还需补齐其内置 `@img/sharp-libvips-linux-riscv64@1.3.4` 的许可声明与对应源码资料。[sharp-libvips v1.3.4 依赖和构建来源](https://github.com/lovell/sharp-libvips/releases/tag/v1.3.4)
