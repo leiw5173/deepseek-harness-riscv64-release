@@ -49,7 +49,7 @@ bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --unshare-net \
   --overlay-src /etc --tmp-overlay /etc \
   --overlay-src /var --overlay-src "$previous/var" --tmp-overlay /var --bind "$work/dpkg" /var/lib/dpkg \
   --bind "$work" "$work" --chdir "$work" --setenv HOME "$work/profile" \
-  --setenv DSH_HOME "$work/profile" --setenv CI true -- \
+  --setenv DSH_HOME "$work/profile" --setenv CI true --unsetenv UNDICI_NO_WASM_SIMD -- \
   bash -euo pipefail -c '
     deb=$1; expected=$2; smoke=$3
     dpkg --log "$HOME/dpkg.log" --install "$deb"
@@ -65,7 +65,7 @@ bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --unshare-net \
     dsh web --host 127.0.0.1 --port 35245 --no-open > web.log 2>&1 &
     server=$!
     trap '\''kill "$server" 2>/dev/null || :; wait "$server" 2>/dev/null || :'\'' EXIT
-    python3 "$smoke" web.log 35245
+    python3 "$smoke" web.log 35245 "$server"
   ' verify /tmp/package.deb "$expected" /tmp/check-web.py
 
 printf 'Verified installed package %s on riscv64\n' "$expected"

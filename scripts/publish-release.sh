@@ -19,6 +19,7 @@ deb_version="${version/-/\~}-$revision"
 release="$tag-bianbu.$revision"
 [[ "$deb" == "deepseek-harness_${deb_version}_riscv64.deb" ]]
 grep -Fx "Verified installed package $deb_version on riscv64" "$deb.verify.log"
+grep -Fx "Bundled Node fetch verified on riscv64" "$deb.verify.log"
 sha256sum --check --strict "$deb.sha256"
 python3 - "$deb.build.json" "$commit" "$deb_version" <<'PY'
 import json

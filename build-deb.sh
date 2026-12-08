@@ -62,6 +62,8 @@ cat > "$stage/usr/bin/dsh" <<'SH'
 #!/bin/sh
 runtime=/usr/lib/deepseek-harness
 export PATH="$runtime/node/bin:$PATH"
+# The bundled Node 24 SIMD parser misreads HTTP on SpacemiT X100 (nodejs/node#67940).
+export UNDICI_NO_WASM_SIMD=1
 exec "$runtime/node/bin/node" "$runtime/runtime-bootstrap.mjs" "$@"
 SH
 cat > "$lib/node/bin/pnpm" <<'SH'

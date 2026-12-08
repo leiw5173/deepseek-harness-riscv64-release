@@ -4,10 +4,12 @@
 
 1. GitHub Actions 每小时检查官方预览版，每天检查正式版。也可以手动指定官方标签及 Debian 修订号。
 2. 带有 `k3-bridge` 标签的 Linux x64 runner 下载锁文件中的依赖并编译 CLI 与 Web。它将 JavaScript、源码、pnpm 依赖存储和经过摘要核验的 riscv64 工具链打成离线输入包，经 SSH 直接发给 Bianbu K3。
-3. K3 离线编译原生扩展，并在隔离的系统目录和包数据库中安装 `.deb`，检查桌面入口、HTTP 页面及前端资源。构建账户的专用密钥只允许探测和构建，上传的代码在无网且限制文件访问的环境中运行，验收使用安装在 K3 上的固定脚本。
+3. K3 离线编译原生扩展，并在隔离的系统目录和包数据库中安装 `.deb`，检查桌面入口、HTTP 页面、前端资源和内置 Node 的 HTTP 客户端。构建账户的专用密钥只允许探测和构建，上传的代码在无网且限制文件访问的环境中运行，验收使用安装在 K3 上的固定脚本。
 4. 验收成功后发布 GitHub Release，附带安装包、SHA-256、构建清单和验收日志。预览版标记为 prerelease。上游补丁冲突、编译失败或验收失败会中止发布。
 
 原生扩展也按锁文件版本绑定源码提交。新增版本需要先核对源码和 ABI，再更新 `scripts/download-inputs.sh`。旧包重建时应增加 Debian 修订号。若上传中断留下 Release 草稿，检查草稿附件后再发布或清理。
+
+riscv64 包的 `dsh` 启动器设置 `UNDICI_NO_WASM_SIMD=1`，避开 SpacemiT X100 上 Node 24 的 SIMD HTTP 解析问题。K3 验收从实际 Web 进程确认设置生效，再用内置 Node 读取回环网关的响应头和正文。发布任务要求验收日志包含这项检查结果。 [Node.js Issue #67940](https://github.com/nodejs/node/issues/67940)
 
 ## 接通构建机
 
