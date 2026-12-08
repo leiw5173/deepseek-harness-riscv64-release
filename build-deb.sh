@@ -43,6 +43,11 @@ install -m 0644 "$node_home/LICENSE" "$doc/Node.js-LICENSE"
 install -m 0644 "$project/licenses/DeepSeek-Harness" "$doc/DeepSeek-Harness-LICENSE"
 install -m 0644 "$project/debian/copyright" "$doc/Bianbu-packaging-copyright"
 install -m 0644 "$project/debian/copyright" "$doc/copyright"
+vips_notices="$lib/node_modules/@img/sharp-libvips-linux-riscv64/README.md"
+if [[ -f "$vips_notices" ]]; then
+  install -Dm 0644 "$vips_notices" "$doc/third-party/sharp-libvips-NOTICES.md"
+  install -m 0644 /usr/share/common-licenses/{GPL-3,LGPL-3} "$doc/third-party/"
+fi
 
 install -m 0755 "$project/debian/dsh-launch" "$stage/usr/bin/dsh-launch"
 install -m 0755 "$project/debian/dsh-maintainer" "$lib/dsh-maintainer"

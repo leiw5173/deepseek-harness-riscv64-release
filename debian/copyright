@@ -28,21 +28,18 @@ Copyright: 2026 node-addon-landlock-run contributors
 License: BSD-3-Clause
  See native/system/LICENSE for the complete license.
 
-Files: npm-deps/* native-deps/* vendor/* debian/third-party/* thirdparty/*
+Files: npm-deps/* native-deps/* vendor/* debian/third-party/* vipssources/*
 Copyright: Various upstream contributors
 License: multiple-licenses
  The dependency archives retain their original license and copyright files.
  Runtime dependencies declare MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause,
  Unlicense, 0BSD, MIT OR CC0-1.0, Python-2.0, MPL-2.0, or LGPL-3.0-or-later.
- Exact package versions, authors, declared licenses, upstream notices and
- supplementary license texts are installed in
- /usr/share/doc/deepseek-harness/third-party/.
- The offline build store contains development dependencies under their own
- original terms; its package metadata and content-addressed license files
- are part of the npm-deps source component.
+ Package versions, declared licenses and upstream notices accompany the
+ dependencies under /usr/lib/deepseek-harness/node_modules/.
  .
- The libvips shared library remains dynamically replaceable. The companion
- thirdparty source component contains its pinned upstream sources, patches
- and build recipe. LibreOffice engine sources and modifications are
- identified by the engine package's sources/ directory and supplementary
- source manifest. These dependencies retain their original copyleft terms.
+ The libvips shared library remains dynamically replaceable. Its upstream
+ notices and the GPL and LGPL texts are installed under
+ /usr/share/doc/deepseek-harness/third-party/. The Bianbu community source
+ upload includes a vipssources component with the recipe, corresponding
+ source archives and patches. The LibreOffice engine's sources/ directory
+ records its upstream archive and contains the applied patches.
