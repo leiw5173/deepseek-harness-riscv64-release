@@ -17,6 +17,8 @@
 
 WSL 部署可使用 `ops/dsh-release-runner.service`，在独立的 `dshrelease` 账户下运行。如需代理，可在 `/etc/default/dsh-release-runner` 设置 `http_proxy`、`https_proxy` 和 `no_proxy`。Windows 登录任务使用 `ops/keep-wsl-release.ps1` 保持 Ubuntu 在线，并为同一块 USB 开发板恢复 `127.0.0.1:2222` 的 SSH 转发。Windows 需保持已登录且在线，K3 需保持通电和连线。
 
+连接 K3 的执行器用于默认分支上的定时发布和维护者手动触发的发布。外部贡献者的工作流需要批准。审查外部 PR 时，在独立环境中运行其代码。
+
 ```bash
 gh variable set K3_BUILDER_SSH_HOST --body k3-builder
 gh workflow run release.yml -f upstream_tag=dsh-v0.2.2-rc.5 -f channel=preview
@@ -56,12 +58,16 @@ done
 
 Bianbu 的 `bianbu-community` 软件源接受社区开发者向 `experimental` 上传软件包。上传者在进迭开发者平台登记 GPG 公钥，使用 `debsign` 签署 `.changes`，再用 `dput` 上传。首次提交通常同时包含 Debian 源码包和 riscv64 `.deb`，入库需管理员审核。接收端启用社区软件源后即可用 APT 安装或升级。[Bianbu 软件包托管文档](https://www.spacemit.com/community/document/info?lang=en&nodepath=software%2FSDK%2Fbianbu%2Fdevelopment%2Fdak.md)
 
-`community.yml` 从私有仓库中选择已通过 K3 验收并由 GitHub Actions 发布的版本。它按发布标签取出对应的打包代码，与官方原始源码一起生成 `.dsc`、源码归档、`.changes` 和已验收的 riscv64 `.deb`。工作流生成私有归档。正式提交由 `ops/publish-community.ps1` 调用本机 WSL 的 GPG 和 `dput` 完成，签名私钥保存在本机。
+`community.yml` 从本仓库选择已通过 K3 验收并由 GitHub Actions 发布的版本。它按发布标签取出对应的打包代码，与官方原始源码一起生成 `.dsc`、源码归档、`.changes` 和已验收的 riscv64 `.deb`。正式提交由 `ops/publish-community.ps1` 调用本机 WSL 的 GPG 和 `dput` 完成，签名私钥保存在本机。
 
 ```bash
 gh workflow run community.yml -f release_tag=dsh-v0.2.2-rc.5-bianbu.4
 ```
 
-在 Windows 上用 `-RunId` 指定工作流运行编号，并传入 `-Gh` 和 `-Fingerprint` 做签名及模拟上传。GitHub 归档下载较慢时，可用 `-LocalBundle` 指定本机从同一已验收二进制生成的投稿目录。公钥登记后再开启真实上传。定时准备由仓库变量 `BIANBU_COMMUNITY_ENABLED` 控制，实际提交还需要本机 `.work/community/enabled` 文件和发布任务。首次提交收到 Bianbu 接收邮件后，检查 `experimental` 软件源是否已收录该版本。私有 GitHub 上的投稿回执表示文件已传到队列。
+在 Windows 上用 `-RunId` 指定工作流运行编号，并传入 `-Gh` 和 `-Fingerprint` 做签名及模拟上传。GitHub 归档下载较慢时，可用 `-LocalBundle` 指定本机从同一已验收二进制生成的投稿目录。公钥登记后再开启真实上传。定时准备由仓库变量 `BIANBU_COMMUNITY_ENABLED` 控制，实际提交还需要本机 `.work/community/enabled` 文件和发布任务。首次提交收到 Bianbu 接收邮件后，检查 `experimental` 软件源是否已收录该版本。GitHub Release 上的投稿回执表示文件已传到队列。
 
 RC5 修订 4 的二进制包附有 libvips 许可声明。社区投稿通过 `DSH_VIPS_SOURCES` 将对应源码归档打入 Debian 的 `orig-vipssources` 组件。归档包含上游构建配方、源码、补丁和 Rust 依赖。使用 `packaging/community/recover-sharp-libvips-sources.py` 可从 v1.3.4 的上游配方归档和 riscv64 构建日志恢复输入文件并生成 SHA-256 清单。[上游 riscv64 构建日志](https://github.com/lovell/sharp-libvips/actions/runs/36315646015/job/108609814123)
+
+## 许可证
+
+本仓库的原创打包脚本、适配和文档采用 [MIT 许可证](LICENSE)。上游项目和随安装包分发的组件保留各自许可证与版权声明。RC5 的 libvips 对应源码随 GitHub Release 提供。 [源码归档](https://github.com/leiw5173/deepseek-harness-riscv64-release/releases/tag/dsh-v0.2.2-rc.5-bianbu.4)
