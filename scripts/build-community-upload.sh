@@ -72,6 +72,41 @@ PY
 source="$work/$package-$upstream"
 mv -- "$work/$package-$commit" "$source"
 [[ ! -e "$source/debian" ]]
+orig_files=("$orig")
+if [[ -n "${DSH_VIPS_SOURCES:-}" ]]; then
+  vips_orig="${package}_${upstream}.orig-vipssources.tar.gz"
+  cp -- "$DSH_VIPS_SOURCES" "$work/$vips_orig"
+  vips_version=$(dpkg-deb --fsys-tarfile "$deb" |
+    tar -xOf - './usr/lib/deepseek-harness/node_modules/@img/sharp-libvips-linux-riscv64/package.json' |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
+  python3 - "$work/$vips_orig" "$source" "$vips_version" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tarfile
+
+archive, target, version = sys.argv[1:]
+root = f"sharp-libvips-{version}"
+destination = Path(target) / "vipssources"
+with tarfile.open(archive) as bundle:
+    members = bundle.getmembers()
+    if not members or any(Path(item.name).parts[0] != root for item in members):
+        raise SystemExit("libvips source archive does not match the packaged version")
+    bundle.extractall(destination.parent, members=members, filter="data")
+(destination.parent / root).rename(destination)
+inputs = destination / "source-inputs"
+manifest = json.loads((inputs / "manifest.json").read_text(encoding="utf-8"))
+files = {path.name for path in inputs.iterdir() if path.name != "manifest.json"}
+if files != {entry["file"] for entry in manifest["sources"]}:
+    raise SystemExit("libvips source file list differs from the manifest")
+for entry in manifest["sources"]:
+    with (inputs / entry["file"]).open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != entry["sha256"]:
+            raise SystemExit(f"Invalid libvips source checksum: {entry['file']}")
+PY
+  orig_files+=("$vips_orig")
+fi
 mkdir -p -- "$source/debian/source" "$source/debian/bridge"
 git -C "$project" archive "$packaging_commit" build-deb.sh riscv64.patch debian licenses \
   scripts/adapt-lockfile.py scripts/artifact-archive.py scripts/build-js.sh scripts/build-riscv64.sh \
@@ -103,7 +138,10 @@ grep -Fx "Architecture: source $arch" "$work/$name.changes"
 grep -Fx "Version: $version" "$work/$name.changes"
 dpkg-source --require-strong-checksums -x "$work/${package}_${version}.dsc" "$work/unpacked"
 test -f "$work/unpacked/debian/bridge/riscv64.patch"
-for file in "$orig" "${package}_${version}.debian.tar.xz" "${package}_${version}.dsc" "$name.deb" "$name.changes"; do
+if [[ -n "${DSH_VIPS_SOURCES:-}" ]]; then
+  test -f "$work/unpacked/vipssources/source-inputs/manifest.json"
+fi
+for file in "${orig_files[@]}" "${package}_${version}.debian.tar.xz" "${package}_${version}.dsc" "$name.deb" "$name.changes"; do
   cp -- "$work/$file" "$output/$file"
 done
 printf 'Prepared %s\n' "$output/$name.changes"

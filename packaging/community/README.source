@@ -14,3 +14,8 @@ to a riscv64 Bianbu Resolute build machine alongside the extracted source.
 Install the Build-Depends and build with:
 
   DSH_BUILD_INPUTS=/absolute/path/to/inputs dpkg-buildpackage -B -us -uc
+
+For a Bianbu upload carrying the prebuilt sharp-libvips riscv64 shared
+library, the accompanying vipssources component contains its upstream
+producer recipe, input archives, patches and Rust crates. See the component's
+README.bianbu-source and source-inputs/manifest.json for provenance.
