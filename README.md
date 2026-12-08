@@ -26,15 +26,15 @@ sudo apt update
 sudo apt install --only-upgrade deepseek-harness/experimental
 ~~~
 
-安装指定版本时，先用 `apt list -a deepseek-harness` 查看可用版本，再运行 `sudo apt install 'deepseek-harness=0.2.2~rc.5-4'`，将版本号替换为列表中的目标版本。
+安装指定版本时，先用 `apt list -a deepseek-harness` 查看可用版本，再运行 `sudo apt install 'deepseek-harness=<版本号>'`，将 `<版本号>` 替换为列表中的目标版本。
 
 ## 使用 GitHub 安装包
 
 设备离线或社区源尚未收录所需版本时，从发布页下载同一版本的 `.deb` 和 `.deb.sha256`，放到同一个目录。安装和升级使用同一条 `apt install` 命令。 [GitHub Releases](https://github.com/leiw5173/deepseek-harness-riscv64-release/releases)
 
 ~~~bash
-sha256sum -c deepseek-harness_0.2.2.rc.5-4_riscv64.deb.sha256
-sudo apt install ./deepseek-harness_0.2.2.rc.5-4_riscv64.deb
+sha256sum -c deepseek-harness_0.2.2.rc.5-5_riscv64.deb.sha256
+sudo apt install ./deepseek-harness_0.2.2.rc.5-5_riscv64.deb
 ~~~
 
 ## 启动
