@@ -75,8 +75,18 @@ jobs:
             curl --fail --silent --show-error --location --retry 2 --connect-timeout 10 --max-time 30 \
               "https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/$upstream_commit/pnpm-lock.yaml" -o "$lock"
             native_version=$(python3 scripts/adapt-lockfile.py "$lock")
-            bash scripts/download-inputs.sh --check "$native_version"
-            printf 'needed=true\n' >> "$GITHUB_OUTPUT"
+            if bash scripts/download-inputs.sh --check "$native_version"; then
+              printf 'needed=true\n' >> "$GITHUB_OUTPUT"
+            else
+              status=$?
+              if [[ "$status" != 78 || "$GITHUB_EVENT_NAME" != schedule ]]; then
+                exit "$status"
+              fi
+              printf '::warning title=RISC-V adaptation pending::%s requires node-addon-require-builtin %s with no vetted source pin.\n' "$tag" "$native_version"
+              printf '### RISC-V adaptation pending\n\n`%s` requires `node-addon-require-builtin@%s`. Add a vetted source pin and verify the build on K3 before publishing.\n' \
+                "$tag" "$native_version" >> "$GITHUB_STEP_SUMMARY"
+              printf 'needed=false\n' >> "$GITHUB_OUTPUT"
+            fi
           fi
           printf 'revision=%s\n' "$REVISION" >> "$GITHUB_OUTPUT"
 
