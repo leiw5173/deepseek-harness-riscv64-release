@@ -43,6 +43,13 @@ install -m 0644 "$node_home/LICENSE" "$doc/Node.js-LICENSE"
 install -m 0644 "$project/licenses/DeepSeek-Harness" "$doc/DeepSeek-Harness-LICENSE"
 install -m 0644 "$project/debian/copyright" "$doc/Bianbu-packaging-copyright"
 install -m 0644 "$project/debian/copyright" "$doc/copyright"
+cat > "$doc/alpha4-compatibility.txt" <<'EOF'
+Compatibility test build for dsh-v0.2.3-alpha.4.
+The npm entry and loader are 0.1.10 as resolved by the upstream lockfile.
+The riscv64 require-builtin binding is built from the public 0.1.9 source
+commit a58d3599a2e551d7d706d1ff796c9fd4bbaff63c.
+This package is for local validation.
+EOF
 vips_notices="$lib/node_modules/@img/sharp-libvips-linux-riscv64/README.md"
 if [[ -f "$vips_notices" ]]; then
   install -Dm 0644 "$vips_notices" "$doc/third-party/sharp-libvips-NOTICES.md"

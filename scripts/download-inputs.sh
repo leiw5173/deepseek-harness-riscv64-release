@@ -3,6 +3,12 @@ set -euo pipefail
 
 case "$2" in
   0.1.9) narb_commit=a58d3599a2e551d7d706d1ff796c9fd4bbaff63c ;;
+  0.1.10)
+    # Compatibility test only. Keep the lockfile's 0.1.10 entry and loader,
+    # and build the riscv64 Node-ABI binding from the public 0.1.9 source.
+    printf 'Testing the 0.1.10 npm entry with the native 0.1.9 source on riscv64\n' >&2
+    narb_commit=a58d3599a2e551d7d706d1ff796c9fd4bbaff63c
+    ;;
   *) printf 'No vetted RISC-V source pin for node-addon-require-builtin %s\n' "$2" >&2; exit 78 ;;
 esac
 if [[ "$1" == --check ]]; then exit 0; fi

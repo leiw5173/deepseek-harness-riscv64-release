@@ -1,98 +1,13 @@
-name: Build and publish Bianbu riscv64
+name: Prepare alpha.4 K3 compatibility test
 
-on:
-  schedule:
-    - cron: '23 * * * *'
-    - cron: '41 2 * * *'
-  workflow_dispatch:
-    inputs:
-      upstream_tag:
-        description: Exact upstream dsh-v tag, or leave blank to find the latest
-        type: string
-      channel:
-        description: Channel to search
-        type: choice
-        options: [preview, stable]
-        default: preview
-      revision:
-        description: Debian revision. Increase when changing an already released package.
-        type: string
-        default: '1'
-      staged_inputs:
-        description: Optional directory name under the K3 build root's staged directory
-        type: string
+on: workflow_dispatch
 
 permissions:
   contents: read
-concurrency:
-  group: bianbu-release-${{ inputs.staged_inputs != '' && 'staged' || 'upstream' }}
-  cancel-in-progress: false
 
 jobs:
-  discover:
-    runs-on: ubuntu-24.04
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
-      commit: ${{ steps.version.outputs.commit }}
-      revision: ${{ steps.version.outputs.revision }}
-      needed: ${{ steps.version.outputs.needed }}
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - id: version
-        env:
-          TAG: ${{ inputs.upstream_tag }}
-          CHANNEL: ${{ inputs.channel || (github.event.schedule == '41 2 * * *' && 'stable' || 'preview') }}
-          REVISION: ${{ inputs.revision || '1' }}
-          GITHUB_TOKEN: ${{ github.token }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [[ "$REVISION" =~ ^[1-9][0-9]*$ ]]
-          args=(--channel "$CHANNEL")
-          if [[ -n "$TAG" ]]; then args+=(--tag "$TAG"); fi
-          result=$(python3 scripts/discover.py "${args[@]}")
-          if [[ "$result" == null ]]; then
-            printf 'No upstream release available in %s.\n' "$CHANNEL"
-            printf 'needed=false\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          printf '%s\n' "$result"
-          tag=$(jq -r .tag <<< "$result")
-          release="$tag-bianbu.$REVISION"
-          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq ".[] | select(.tag_name == \"$release\") | .draft")
-          if [[ "$existing" == false ]]; then
-            printf 'needed=false\n' >> "$GITHUB_OUTPUT"
-          elif [[ "$existing" == true ]]; then
-            printf 'An unpublished draft exists for %s. Check its assets before retrying.\n' "$release" >&2
-            exit 1
-          else
-            lock=$(mktemp)
-            trap 'rm -f -- "$lock"' EXIT
-            upstream_commit=$(jq -r .commit <<< "$result")
-            curl --fail --silent --show-error --location --retry 2 --connect-timeout 10 --max-time 30 \
-              "https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/$upstream_commit/pnpm-lock.yaml" -o "$lock"
-            native_version=$(python3 scripts/adapt-lockfile.py "$lock")
-            if bash scripts/download-inputs.sh --check "$native_version"; then
-              printf 'needed=true\n' >> "$GITHUB_OUTPUT"
-            else
-              status=$?
-              if [[ "$status" != 78 || "$GITHUB_EVENT_NAME" != schedule ]]; then
-                exit "$status"
-              fi
-              printf '::warning title=RISC-V adaptation pending::%s requires node-addon-require-builtin %s with no vetted source pin.\n' "$tag" "$native_version"
-              printf '### RISC-V adaptation pending\n\n`%s` requires `node-addon-require-builtin@%s`. Add a vetted source pin and verify the build on K3 before publishing.\n' \
-                "$tag" "$native_version" >> "$GITHUB_STEP_SUMMARY"
-              printf 'needed=false\n' >> "$GITHUB_OUTPUT"
-            fi
-          fi
-          printf 'revision=%s\n' "$REVISION" >> "$GITHUB_OUTPUT"
-
-  javascript:
-    needs: discover
-    if: needs.discover.outputs.needed == 'true' && inputs.staged_inputs == '' && vars.K3_BUILDER_SSH_HOST == '' && github.event_name == 'workflow_dispatch'
+  prepare:
+    if: github.ref == 'refs/heads/codex/alpha4-k3-probe'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -102,82 +17,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.23.0'
-      - env:
-          TAG: ${{ needs.discover.outputs.tag }}
-          COMMIT: ${{ needs.discover.outputs.commit }}
-        run: bash scripts/build-js.sh "$TAG" "$COMMIT" inputs
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: k3-build-inputs
-          path: inputs/
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 3
-
-  riscv64:
-    needs: discover
-    if: >-
-      ${{ !cancelled() && needs.discover.result == 'success' && needs.discover.outputs.needed == 'true'
-      && vars.K3_BUILDER_SSH_HOST != '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-    runs-on: [self-hosted, linux, x64, k3-bridge]
-    timeout-minutes: 65
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        if: inputs.staged_inputs == ''
-        with:
-          node-version: '24.23.0'
-      - if: inputs.staged_inputs == ''
+      - name: Build alpha.4 JavaScript and collect offline inputs
         env:
-          TAG: ${{ needs.discover.outputs.tag }}
-          COMMIT: ${{ needs.discover.outputs.commit }}
           NODE_OPTIONS: --max-old-space-size=4096
-        run: bash scripts/build-js.sh "$TAG" "$COMMIT" inputs
-      - env:
-          K3_HOST: ${{ vars.K3_BUILDER_SSH_HOST }}
-          K3_STAGED_INPUTS: ${{ inputs.staged_inputs }}
-          TAG: ${{ needs.discover.outputs.tag }}
-          COMMIT: ${{ needs.discover.outputs.commit }}
-          REVISION: ${{ needs.discover.outputs.revision }}
         run: |
-          bash scripts/run-k3.sh "$K3_HOST" inputs "$REVISION" out "$TAG" "$COMMIT"
-          if [[ -z "$K3_STAGED_INPUTS" ]]; then
-            rm -rf -- inputs
-          fi
+          bash scripts/build-js.sh dsh-v0.2.3-alpha.4 da0d9842537f4ce472691d53ad9467eaa5a0b0a8 inputs
+          tar -I 'zstd -1 -T0' -C inputs -cf alpha4-k3-inputs.tar.zst .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: verified-riscv64-deb
-          path: out/
+          name: alpha4-k3-compatibility-inputs
+          path: alpha4-k3-inputs.tar.zst
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 2
           compression-level: 0
-
-  release:
-    needs: [discover, riscv64]
-    concurrency:
-      group: bianbu-release-publish
-      cancel-in-progress: false
-    permissions:
-      contents: write
-    if: >-
-      ${{ !cancelled() && needs.discover.result == 'success' && needs.riscv64.result == 'success'
-      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: verified-riscv64-deb
-          path: out
-      - env:
-          GH_TOKEN: ${{ secrets.BIANBU_RELEASE_TOKEN || github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_BRANCH: ${{ github.event.repository.default_branch }}
-          TAG: ${{ needs.discover.outputs.tag }}
-          COMMIT: ${{ needs.discover.outputs.commit }}
-          REVISION: ${{ needs.discover.outputs.revision }}
-        run: bash scripts/publish-release.sh "$TAG" "$COMMIT" "$REVISION" out
