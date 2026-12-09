@@ -51,9 +51,10 @@ if [[ -n "${DSH_REGISTRY_CACHE:-}" ]]; then
   store_parent="$DSH_REGISTRY_CACHE/${digest%% *}"
   mkdir -p -- "$store_parent"
 fi
+# The dedicated fetch flags keep the numeric values pnpm passes to Undici.
 node "$npm_execpath" install --frozen-lockfile --ignore-scripts --prefer-offline \
   --registry "${DSH_NPM_REGISTRY:-https://registry.npmjs.org}" --store-dir "$store_parent/registry-store" \
-  --config.side-effects-cache=false --config.fetch-timeout=90000 --config.fetch-retries=2
+  --config.side-effects-cache=false --fetch-timeout=90000 --fetch-retries=2
 node "$npm_execpath" run build:artifacts
 node "$npm_execpath" run build:check
 
