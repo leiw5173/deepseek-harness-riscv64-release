@@ -154,9 +154,9 @@ def publish(request, env):
 
 
 def main():
-    request = json.loads(sys.stdin.buffer.readline(4096))
+    request = json.loads(sys.stdin.buffer.readline(16384))
     token = request.pop("token")
-    if not re.fullmatch(r"[A-Za-z0-9_]{20,512}", token):
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]{20,8192}=*", token):
         raise ValueError("Expected a GitHub Actions job token.")
     env = dict(os.environ, GH_TOKEN=token, GH_PROMPT_DISABLED="1")
     with (STATE / "publisher.lock").open("a", encoding="utf-8") as lock:
