@@ -2,7 +2,7 @@
 
 ## 发布流程
 
-1. GitHub Actions 每小时检查官方预览版，每天检查正式版。也可以手动指定官方标签及 Debian 修订号。
+1. GitHub Actions 每天检查上游正式版。手动运行也默认找正式版，如需调试预览版，可显式指定预览渠道、官方标签及 Debian 修订号。
 2. 带有 `k3-bridge` 标签的 Linux x64 runner 下载锁文件中的依赖并编译 CLI 与 Web。它将 JavaScript、源码、pnpm 依赖存储和经过摘要核验的 riscv64 工具链打成离线输入包，经 SSH 直接发给 Bianbu K3。
 3. K3 离线编译原生扩展，并在隔离的系统目录和包数据库中安装 `.deb`，检查桌面入口、HTTP 页面、前端资源和内置 Node 的 HTTP 客户端。构建账户的专用密钥只允许探测和构建，上传的代码在无网且限制文件访问的环境中运行，验收使用安装在 K3 上的固定脚本。
 4. 验收成功后发布 GitHub Release，附带安装包、SHA-256、构建清单和验收日志。预览版标记为 prerelease。上游补丁冲突、编译失败或验收失败会中止发布。
@@ -62,7 +62,7 @@ done
 
 Bianbu 的 `bianbu-community` 软件源接受社区开发者向 `experimental` 上传软件包。上传者在进迭开发者平台登记 GPG 公钥，使用 `debsign` 签署 `.changes`，再用 `dput` 上传。首次提交通常同时包含 Debian 源码包和 riscv64 `.deb`，入库需管理员审核。接收端启用社区软件源后即可用 APT 安装或升级。[Bianbu 软件包托管文档](https://www.spacemit.com/community/document/info?lang=en&nodepath=software%2FSDK%2Fbianbu%2Fdevelopment%2Fdak.md)
 
-`community.yml` 从本仓库选择已通过 K3 验收并由 GitHub Actions 发布的版本。它按发布标签取出对应的打包代码，与官方原始源码一起生成 `.dsc`、源码归档、`.changes` 和已验收的 riscv64 `.deb`。正式提交由 `ops/publish-community.ps1` 调用本机 WSL 的 GPG 和 `dput` 完成，签名私钥保存在本机。
+`community.yml` 定时选择已通过 K3 验收并由 GitHub Actions 发布的最新正式版。手动运行时可以指定一个已验收的发布标签。它按发布标签取出对应的打包代码，与官方原始源码一起生成 `.dsc`、源码归档、`.changes` 和已验收的 riscv64 `.deb`。正式提交由 `ops/publish-community.ps1` 调用本机 WSL 的 GPG 和 `dput` 完成，签名私钥保存在本机。
 
 ```bash
 gh workflow run community.yml -f release_tag=dsh-v0.2.2-rc.5-bianbu.4

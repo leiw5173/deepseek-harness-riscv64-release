@@ -2,7 +2,6 @@ name: Build and publish Bianbu riscv64
 
 on:
   schedule:
-    - cron: '23 * * * *'
     - cron: '41 2 * * *'
   workflow_dispatch:
     inputs:
@@ -12,8 +11,8 @@ on:
       channel:
         description: Channel to search
         type: choice
-        options: [preview, stable]
-        default: preview
+        options: [stable, preview]
+        default: stable
       revision:
         description: Debian revision. Increase when changing an already released package.
         type: string
@@ -74,7 +73,7 @@ jobs:
       - id: version
         env:
           TAG: ${{ inputs.upstream_tag }}
-          CHANNEL: ${{ inputs.channel || (github.event.schedule == '41 2 * * *' && 'stable' || 'preview') }}
+          CHANNEL: ${{ inputs.channel || 'stable' }}
           REVISION: ${{ inputs.revision || '1' }}
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}

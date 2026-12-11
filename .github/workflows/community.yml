@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Published Bianbu release tag, or blank for the latest verified release
+        description: Published Bianbu release tag, or blank for the latest verified stable release
         type: string
 
 permissions:
