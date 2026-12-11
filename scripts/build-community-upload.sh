@@ -73,12 +73,30 @@ source="$work/$package-$upstream"
 mv -- "$work/$package-$commit" "$source"
 [[ ! -e "$source/debian" ]]
 orig_files=("$orig")
-if [[ -n "${DSH_VIPS_SOURCES:-}" ]]; then
+has_vips=$(dpkg-deb --fsys-tarfile "$deb" | tar -tf - |
+  awk '/\/node_modules\/@img\/sharp-libvips-linux-riscv64\/lib\/libvips-cpp\.so\./ {found = 1} END {print found + 0}')
+if [[ "$has_vips" == 1 || -n "${DSH_VIPS_SOURCES:-}" ]]; then
   vips_orig="${package}_${upstream}.orig-vipssources.tar.gz"
-  cp -- "$DSH_VIPS_SOURCES" "$work/$vips_orig"
   vips_version=$(dpkg-deb --fsys-tarfile "$deb" |
     tar -xOf - './usr/lib/deepseek-harness/node_modules/@img/sharp-libvips-linux-riscv64/package.json' |
     python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
+  if [[ -n "${DSH_VIPS_SOURCES:-}" ]]; then
+    cp -- "$DSH_VIPS_SOURCES" "$work/$vips_orig"
+  else
+    case "$vips_version" in
+      1.3.4)
+        vips_url=https://github.com/leiw5173/deepseek-harness-riscv64-release/releases/download/dsh-v0.2.2-rc.5-bianbu.4/sharp-libvips-1.3.4-riscv64-sources.tar.gz
+        vips_sha256=d74c21042d9f77a39dec91afe2dbbdbe2473c5baf6e6271e26c62411c36b77a6
+        ;;
+      *)
+        printf 'No verified libvips source archive for %s. Supply matching sources with DSH_VIPS_SOURCES.\n' "$vips_version" >&2
+        exit 1
+        ;;
+    esac
+    curl --fail --silent --show-error --location --retry 3 --connect-timeout 15 --max-time 300 \
+      "$vips_url" -o "$work/$vips_orig"
+    printf '%s  %s\n' "$vips_sha256" "$work/$vips_orig" | sha256sum --check --strict
+  fi
   python3 - "$work/$vips_orig" "$source" "$vips_version" <<'PY'
 import hashlib
 import json
@@ -138,7 +156,7 @@ grep -Fx "Architecture: source $arch" "$work/$name.changes"
 grep -Fx "Version: $version" "$work/$name.changes"
 dpkg-source --require-strong-checksums -x "$work/${package}_${version}.dsc" "$work/unpacked"
 test -f "$work/unpacked/debian/bridge/riscv64.patch"
-if [[ -n "${DSH_VIPS_SOURCES:-}" ]]; then
+if [[ ${#orig_files[@]} == 2 ]]; then
   test -f "$work/unpacked/vipssources/source-inputs/manifest.json"
 fi
 for file in "${orig_files[@]}" "${package}_${version}.debian.tar.xz" "${package}_${version}.dsc" "$name.deb" "$name.changes"; do

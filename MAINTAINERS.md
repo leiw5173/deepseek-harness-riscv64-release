@@ -68,9 +68,11 @@ Bianbu 的 `bianbu-community` 软件源接受社区开发者向 `experimental` �
 gh workflow run community.yml -f release_tag=dsh-v0.2.2-rc.5-bianbu.4
 ```
 
-在 Windows 上用 `-RunId` 指定工作流运行编号，并传入 `-Gh` 和 `-Fingerprint` 做签名及模拟上传。GitHub 归档下载较慢时，可用 `-LocalBundle` 指定本机从同一已验收二进制生成的投稿目录。公钥登记后再开启真实上传。定时准备由仓库变量 `BIANBU_COMMUNITY_ENABLED` 控制，实际提交还需要本机 `.work/community/enabled` 文件和发布任务。首次提交收到 Bianbu 接收邮件后，检查 `experimental` 软件源是否已收录该版本。GitHub Release 上的投稿回执表示文件已传到队列。
+在 Windows 上用 `-RunId` 指定工作流运行编号，并传入 `-Gh` 和 `-Fingerprint` 做签名及模拟上传。GitHub 归档下载较慢时，可用 `-LocalBundle` 指定本机从同一已验收二进制生成的投稿目录。
 
-RC5 修订 4 的二进制包附有 libvips 许可声明。社区投稿通过 `DSH_VIPS_SOURCES` 将对应源码归档打入 Debian 的 `orig-vipssources` 组件。归档包含上游构建配方、源码、补丁和 Rust 依赖。使用 `packaging/community/recover-sharp-libvips-sources.py` 可从 v1.3.4 的上游配方归档和 riscv64 构建日志恢复输入文件并生成 SHA-256 清单。[上游 riscv64 构建日志](https://github.com/lovell/sharp-libvips/actions/runs/36315646015/job/108609814123)
+仓库变量 `BIANBU_COMMUNITY_ENABLED=true` 启用定时准备。Windows 任务 `DeepSeekHarnessBianbuStableUpload` 每 15 分钟调用 `ops/publish-community.ps1 -Upload`，从定时任务取得已验收的正式包，使用本机 WSL 签名，再提交到 Bianbu。它通过 `-StateDirectory` 指定状态目录，该目录的 `enabled` 文件控制真实上传。GitHub Release 的投稿回执记录文件上传情况。收到 Bianbu 审核通过通知后，检查 `experimental` 索引中的版本。
+
+投稿准备按随包分发的 libvips 版本获取已核验的源码归档，将其打入 Debian 的 `orig-vipssources` 组件。归档包含上游构建配方、源码、补丁和 Rust 依赖。首次遇到新版本时，先核验对应源码并登记摘要，也可以用 `DSH_VIPS_SOURCES` 指定匹配的归档做手动准备。使用 `packaging/community/recover-sharp-libvips-sources.py` 可从 v1.3.4 的上游配方归档和 riscv64 构建日志恢复输入文件并生成 SHA-256 清单。 [上游 riscv64 构建日志](https://github.com/lovell/sharp-libvips/actions/runs/36315646015/job/108609814123)
 
 ## 许可证
 
