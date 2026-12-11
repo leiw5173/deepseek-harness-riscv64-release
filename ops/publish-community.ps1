@@ -32,8 +32,8 @@ if ($Proxy) {
 }
 if ($scheduled) {
     if ($LocalBundle) { throw 'A local bundle requires an explicit Bianbu preparation run.' }
-    $query = '[.[] | select(.conclusion=="success")][0].databaseId // empty'
-    $latest = & $Gh run list -R $Repository --workflow community.yml --branch main --event schedule --limit 15 --json databaseId,conclusion --jq $query
+    $latest = & $Gh run list -R $Repository --workflow community.yml --branch main --event schedule `
+        --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty'
     if ($LASTEXITCODE -ne 0) { throw 'Could not find a prepared Bianbu upload.' }
     if (-not $latest) {
         Write-Output 'No successful scheduled Bianbu preparation is available.'
