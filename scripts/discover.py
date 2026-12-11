@@ -49,17 +49,17 @@ def pending_releases(repository, baseline):
             if separator and revision.isdecimal():
                 published.add(tag)
     return [
-        release for release in release_pages(API, start=start)
+        release for release in release_pages(API)
         if release["published_at"] and release["published_at"] >= start and release["tag_name"] not in published
     ]
 
 
-def release_pages(url, start=None):
+def release_pages(url):
     page = 1
     while True:
         releases = request(f"{url}?per_page=100&page={page}")
         yield from releases
-        if len(releases) < 100 or (start and any(item["published_at"] and item["published_at"] < start for item in releases)):
+        if len(releases) < 100:
             return
         page += 1
 

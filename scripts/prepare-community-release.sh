@@ -16,14 +16,17 @@ debian_version() {
 }
 
 if [[ -z "$release" ]]; then
+  baseline=$(gh api "repos/$GH_REPO/releases/tags/dsh-v0.2.2-rc.5-bianbu.5" --jq .published_at)
+  [[ "$baseline" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]]
   candidates=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
     --jq '.[] | select(.draft == false and .author.login == "github-actions[bot]") |
-      select(all(.assets[]; .name != "bianbu-community-submission.json" or .state != "uploaded")) | .tag_name')
+      select(all(.assets[]; .name != "bianbu-community-submission.json" or .state != "uploaded")) |
+      [.published_at, .tag_name] | @tsv')
   next_version=
-  while IFS= read -r candidate; do
+  while IFS=$'\t' read -r published_at candidate; do
     [[ "$candidate" =~ $tag_pattern ]] || continue
+    [[ "$published_at" < "$baseline" ]] && continue
     candidate_version=$(debian_version "$candidate")
-    dpkg --compare-versions "$candidate_version" ge '0.2.2~rc.5-5' || continue
     if [[ -z "$next_version" ]] || dpkg --compare-versions "$candidate_version" lt "$next_version"; then
       release=$candidate
       next_version=$candidate_version
