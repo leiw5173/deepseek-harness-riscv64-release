@@ -2,7 +2,7 @@
 
 ## 发布流程
 
-1. GitHub Actions 每天检查上游正式版。手动运行也默认找正式版，如需调试预览版，可显式指定预览渠道、官方标签及 Debian 修订号。
+1. GitHub Actions 每天检查自 `dsh-v0.2.2-rc.5` 以来尚未打包的非 Alpha 发布。RC、Beta 和无后缀版本均可进入流程。手动运行也默认查找非 Alpha 版本，可指定官方标签和 Debian 修订号。
 2. 带有 `k3-bridge` 标签的 Linux x64 runner 下载锁文件中的依赖并编译 CLI 与 Web。它将 JavaScript、源码、pnpm 依赖存储和经过摘要核验的 riscv64 工具链打成离线输入包，经 SSH 直接发给 Bianbu K3。
 3. K3 离线编译原生扩展，并在隔离的系统目录和包数据库中安装 `.deb`，检查桌面入口、HTTP 页面、前端资源和内置 Node 的 HTTP 客户端。构建账户的专用密钥只允许探测和构建，上传的代码在无网且限制文件访问的环境中运行，验收使用安装在 K3 上的固定脚本。
 4. 验收成功后发布 GitHub Release，附带安装包、SHA-256、构建清单和验收日志。预览版标记为 prerelease。上游补丁冲突、编译失败或验收失败会中止发布。
@@ -25,7 +25,7 @@ WSL 部署可使用 `ops/dsh-release-runner.service`，在独立的 `dshrelease`
 
 ```bash
 gh variable set K3_BUILDER_SSH_HOST --body k3-builder
-gh workflow run release.yml -f upstream_tag=dsh-v0.2.2-rc.5 -f channel=preview
+gh workflow run release.yml -f upstream_tag=dsh-v0.2.2-rc.5 -f channel=non-alpha
 gh run watch
 ```
 
@@ -62,15 +62,17 @@ done
 
 Bianbu 的 `bianbu-community` 软件源接受社区开发者向 `experimental` 上传软件包。上传者在进迭开发者平台登记 GPG 公钥，使用 `debsign` 签署 `.changes`，再用 `dput` 上传。首次提交通常同时包含 Debian 源码包和 riscv64 `.deb`，入库需管理员审核。接收端启用社区软件源后即可用 APT 安装或升级。[Bianbu 软件包托管文档](https://www.spacemit.com/community/document/info?lang=en&nodepath=software%2FSDK%2Fbianbu%2Fdevelopment%2Fdak.md)
 
-`community.yml` 定时选择已通过 K3 验收并由 GitHub Actions 发布的最新正式版。手动运行时可以指定一个已验收的发布标签。它按发布标签取出对应的打包代码，与官方原始源码一起生成 `.dsc`、源码归档、`.changes` 和已验收的 riscv64 `.deb`。正式提交由 `ops/publish-community.ps1` 调用本机 WSL 的 GPG 和 `dput` 完成，签名私钥保存在本机。
+`community.yml` 每小时检查从 `0.2.2~rc.5-5` 起已通过 K3 验收、尚无投稿回执的非 Alpha 发布。GitHub 托管 runner 生成 Debian 投稿包。随后 GitHub Actions 通知 WSL 签名服务，该服务独立核对默认分支上的工作流运行、产物摘要和 GitHub Release，再用保存在 WSL 的专用密钥签名和提交。GitHub 托管 runner 验证签名后附加投稿回执。
 
 ```bash
-gh workflow run community.yml -f release_tag=dsh-v0.2.2-rc.5-bianbu.4
+gh workflow run community.yml -f release_tag=dsh-v0.2.2-rc.5-bianbu.5
 ```
 
-在 Windows 上用 `-RunId` 指定工作流运行编号，并传入 `-Gh` 和 `-Fingerprint` 做签名及模拟上传。GitHub 归档下载较慢时，可用 `-LocalBundle` 指定本机从同一已验收二进制生成的投稿目录。
+以上手动运行只做签名和 `dput -s` 检查。对已有回执的包运行时，日志会显示去重命中。定时准备由仓库变量 `BIANBU_COMMUNITY_ENABLED=true` 启用。实际上传还要求 `BIANBU_GITHUB_UPLOAD_ENABLED=true` 和 WSL 上的 `/var/lib/dsh-bianbu-publisher/enabled` 文件。
 
-仓库变量 `BIANBU_COMMUNITY_ENABLED=true` 启用定时准备。Windows 任务 `DeepSeekHarnessBianbuStableUpload` 每 15 分钟调用 `ops/publish-community.ps1 -Upload`，从定时任务取得已验收的正式包，使用本机 WSL 签名，再提交到 Bianbu。它通过 `-StateDirectory` 指定状态目录，该目录的 `enabled` 文件控制真实上传。GitHub Release 的投稿回执记录文件上传情况。收到 Bianbu 审核通过通知后，检查 `experimental` 索引中的版本。
+WSL 的 `dsh-bianbu-publisher.socket` 仅向构建 runner 账户开放。按仓库布局将 `ops/bianbu-publisher.py`、`scripts/submit-community-upload.sh` 和 `packaging/community/dput.cf` 安装为 root 所有的 `/usr/local/lib/dsh-bianbu/` 文件。将 `ops/dsh-bianbu-publisher*` 的 systemd 单元安装到 `/etc/systemd/system/`，在 `/etc/default/dsh-bianbu-publisher` 中设置已登记的 `BIANBU_UPLOAD_FINGERPRINT` 和网络代理，然后启用 `dsh-bianbu-publisher.socket`。签名目录为 `/var/lib/dsh-bianbu-signing`。更换密钥时同步更新平台登记和仓库中的验证公钥。
+
+本机回执用于恢复 FTP 已成功但 GitHub 附件未写入的情况。若 WSL 中留下 `.pending`，先通过 Bianbu 回执或审核状态确认 FTP 是否已接收，再处理该状态。收到 Bianbu 审核通过通知后，检查 `experimental` 索引中的版本。
 
 投稿准备按随包分发的 libvips 版本获取已核验的源码归档，将其打入 Debian 的 `orig-vipssources` 组件。归档包含上游构建配方、源码、补丁和 Rust 依赖。首次遇到新版本时，先核验对应源码并登记摘要，也可以用 `DSH_VIPS_SOURCES` 指定匹配的归档做手动准备。使用 `packaging/community/recover-sharp-libvips-sources.py` 可从 v1.3.4 的上游配方归档和 riscv64 构建日志恢复输入文件并生成 SHA-256 清单。 [上游 riscv64 构建日志](https://github.com/lovell/sharp-libvips/actions/runs/36315646015/job/108609814123)
 

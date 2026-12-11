@@ -1,0 +1,13 @@
+[Unit]
+Description=Local Bianbu submission socket for GitHub Actions
+
+[Socket]
+ListenStream=/run/dsh-bianbu-publisher.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=dshrelease
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

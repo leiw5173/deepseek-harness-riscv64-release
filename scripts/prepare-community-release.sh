@@ -8,24 +8,29 @@ if [[ $# != 2 ]]; then
 fi
 release=$1
 output=$2
-tag_pattern='^dsh-v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?-bianbu\.[1-9][0-9]*$'
-stable_tag_pattern='^dsh-v([0-9]+)\.([0-9]+)\.([0-9]+)-bianbu\.([1-9][0-9]*)$'
+tag_pattern='^dsh-v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?-bianbu\.[1-9][0-9]*$'
+debian_version() {
+  local upstream=${1#dsh-v}
+  upstream=${upstream%-bianbu.*}
+  printf '%s-%s' "${upstream/-/\~}" "${1##*.}"
+}
+
 if [[ -z "$release" ]]; then
   candidates=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
-    --jq '.[] | select(.draft == false and .prerelease == false and .author.login == "github-actions[bot]") | .tag_name')
-  release=$(python3 -c '
-import re
-import sys
-
-pattern = re.compile(sys.argv[1])
-choices = []
-for tag in sys.stdin.read().splitlines():
-    if match := pattern.fullmatch(tag):
-        choices.append((tuple(map(int, match.groups())), tag))
-print(max(choices, default=((), ""))[1])
-' "$stable_tag_pattern" <<< "$candidates")
+    --jq '.[] | select(.draft == false and .author.login == "github-actions[bot]") |
+      select(all(.assets[]; .name != "bianbu-community-submission.json" or .state != "uploaded")) | .tag_name')
+  next_version=
+  while IFS= read -r candidate; do
+    [[ "$candidate" =~ $tag_pattern ]] || continue
+    candidate_version=$(debian_version "$candidate")
+    dpkg --compare-versions "$candidate_version" ge '0.2.2~rc.5-5' || continue
+    if [[ -z "$next_version" ]] || dpkg --compare-versions "$candidate_version" lt "$next_version"; then
+      release=$candidate
+      next_version=$candidate_version
+    fi
+  done <<< "$candidates"
   if [[ -z "$release" ]]; then
-    printf 'No verified stable release to prepare.\n'
+    printf 'No verified non-Alpha release awaiting Bianbu submission.\n'
     exit 0
   fi
 fi
@@ -33,10 +38,6 @@ fi
 release_info=$(gh api "repos/$GH_REPO/releases/tags/$release")
 jq -e '.draft == false and .author.login == "github-actions[bot]"' <<< "$release_info" >/dev/null
 if [[ "${BIANBU_UPLOAD:-false}" == true ]]; then
-  if [[ ! "$release" =~ $stable_tag_pattern ]] || ! jq -e '.prerelease == false' <<< "$release_info" >/dev/null; then
-    printf 'Scheduled Bianbu preparation requires a stable release: %s\n' "$release" >&2
-    exit 1
-  fi
   if jq -e '.assets[] | select(.name == "bianbu-community-submission.json" and .state == "uploaded")' \
        <<< "$release_info" >/dev/null; then
     printf '%s has already been submitted to Bianbu.\n' "$release"
@@ -46,9 +47,7 @@ fi
 
 git -C "$project" fetch --no-tags origin "refs/tags/$release:refs/tags/$release"
 commit=$(git -C "$project" rev-parse "refs/tags/$release^{commit}")
-upstream=${release#dsh-v}
-upstream=${upstream%-bianbu.*}
-version="${upstream/-/\~}-${release##*.}"
+version=$(debian_version "$release")
 deb="deepseek-harness_${version}_riscv64.deb"
 asset=${deb//\~/.}
 work=$(mktemp -d)

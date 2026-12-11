@@ -1,4 +1,4 @@
-name: Prepare Bianbu community upload
+name: Publish to Bianbu community
 
 on:
   schedule:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Published Bianbu release tag, or blank for the latest verified stable release
+        description: Published non-Alpha Bianbu tag to sign in a dry run
         type: string
 
 permissions:
@@ -22,6 +22,8 @@ jobs:
       && (github.event_name == 'workflow_dispatch' || vars.BIANBU_COMMUNITY_ENABLED == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -40,8 +42,89 @@ jobs:
       - if: steps.package.outputs.changes != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: bianbu-community-upload
+          name: bianbu-community-upload-${{ github.run_attempt }}
           path: community/
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+  sign-and-submit:
+    needs: prepare
+    if: >-
+      ${{ needs.prepare.outputs.tag != ''
+      && (github.event_name == 'workflow_dispatch' || vars.BIANBU_GITHUB_UPLOAD_ENABLED == 'true') }}
+    runs-on: [self-hosted, linux, x64, k3-bridge]
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 25
+    outputs:
+      receipt: ${{ steps.publisher.outputs.receipt }}
+      signature: ${{ steps.publisher.outputs.signature }}
+    steps:
+      - id: publisher
+        name: Request the WSL signing service
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ github.event_name == 'schedule' && 'upload' || 'check' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import socket
+
+          request = {
+              "run": int(os.environ["GITHUB_RUN_ID"]),
+              "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "mode": os.environ["MODE"],
+              "token": os.environ["GH_TOKEN"],
+          }
+          with socket.socket(socket.AF_UNIX) as connection:
+              connection.settimeout(1400)
+              connection.connect("/run/dsh-bianbu-publisher.sock")
+              connection.sendall(json.dumps(request).encode() + b"\n")
+              connection.shutdown(socket.SHUT_WR)
+              with connection.makefile("r", encoding="utf-8") as response:
+                  line = response.readline(8192)
+          if not line:
+              raise SystemExit("The local signing service failed. See its WSL system journal.")
+          result = json.loads(line)
+          if result["result"] == "receipt":
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                  for key in ("receipt", "signature"):
+                      if "\n" in result[key] or "\r" in result[key]:
+                          raise ValueError("Unexpected multiline output from signing service.")
+                      output.write(f"{key}={result[key]}\n")
+          else:
+              print(json.dumps(result, ensure_ascii=False))
+          PY
+
+  record-submission:
+    needs: [prepare, sign-and-submit]
+    if: ${{ needs.sign-and-submit.outputs.receipt != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Attach the submission receipt to the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          RECEIPT: ${{ needs.sign-and-submit.outputs.receipt }}
+          SIGNATURE: ${{ needs.sign-and-submit.outputs.signature }}
+        run: |
+          set -euo pipefail
+          file=bianbu-community-submission.json
+          printf '%s' "$RECEIPT" > "$file"
+          base64 --decode <<< "$SIGNATURE" > receipt.sig
+          gpg --batch --dearmor < packaging/community/upload-public.asc > upload-public.gpg
+          gpgv --keyring "$PWD/upload-public.gpg" receipt.sig "$file"
+          jq -e --arg tag "$TAG" '.release == $tag and .suite == "experimental"' <<< "$RECEIPT"
+          assets=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[].name')
+          if ! grep -Fxq "$file" <<< "$assets"; then
+            gh release upload "$TAG" "$file"
+          fi

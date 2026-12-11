@@ -1,0 +1,26 @@
+[Unit]
+Description=Verify the GitHub job and sign its Bianbu submission
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 /usr/local/lib/dsh-bianbu/ops/bianbu-publisher.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+Environment=HOME=/var/lib/dsh-bianbu-publisher
+Environment=GNUPGHOME=/var/lib/dsh-bianbu-signing
+Environment=LC_ALL=C.UTF-8
+EnvironmentFile=/etc/default/dsh-bianbu-publisher
+StateDirectory=dsh-bianbu-publisher
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/dsh-bianbu-signing
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+TemporaryFileSystem=/mnt:ro
+BindReadOnlyPaths=-/mnt/wsl/resolv.conf
+InaccessiblePaths=-/media -/run/WSL -/run/user
+RuntimeMaxSec=25min
+UMask=0077

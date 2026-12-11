@@ -33,8 +33,35 @@ def release_key(release):
 
 def select(releases, channel):
     return max((item for item in releases if not item["draft"] and TAG_PATTERN.fullmatch(item["tag_name"])
-                and (channel == "preview" or (not item["prerelease"] and "-" not in item["tag_name"][5:]))),
+                and (channel != "non-alpha" or TAG_PATTERN.fullmatch(item["tag_name"])[4] != "alpha")
+                and (channel != "stable" or (not item["prerelease"] and "-" not in item["tag_name"][5:]))),
                key=release_key, default=None)
+
+
+def pending_releases(repository, baseline):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise SystemExit("Expected a packaging repository name.")
+    start = request(f"{API}/tags/{baseline}")["published_at"]
+    published = set()
+    for release in release_pages(f"https://api.github.com/repos/{repository}/releases"):
+        if not release["draft"]:
+            tag, separator, revision = release["tag_name"].rpartition("-bianbu.")
+            if separator and revision.isdecimal():
+                published.add(tag)
+    return [
+        release for release in release_pages(API, start=start)
+        if release["published_at"] and release["published_at"] >= start and release["tag_name"] not in published
+    ]
+
+
+def release_pages(url, start=None):
+    page = 1
+    while True:
+        releases = request(f"{url}?per_page=100&page={page}")
+        yield from releases
+        if len(releases) < 100 or (start and any(item["published_at"] and item["published_at"] < start for item in releases)):
+            return
+        page += 1
 
 
 def commit(tag):
@@ -51,12 +78,16 @@ def commit(tag):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--tag")
-    parser.add_argument("--channel", choices=("preview", "stable"), default="preview")
+    parser.add_argument("--channel", choices=("preview", "non-alpha", "stable"), default="non-alpha")
+    parser.add_argument("--scheduled", action="store_true")
     args = parser.parse_args()
     if args.tag and not TAG_PATTERN.fullmatch(args.tag):
         parser.error("--tag must be an upstream dsh-v release tag")
     try:
-        releases = [request(f"{API}/tags/{args.tag}")] if args.tag else request(f"{API}?per_page=100")
+        if args.scheduled:
+            releases = pending_releases(os.environ["GITHUB_REPOSITORY"], "dsh-v0.2.2-rc.5")
+        else:
+            releases = [request(f"{API}/tags/{args.tag}")] if args.tag else request(f"{API}?per_page=100")
     except HTTPError as error:
         raise SystemExit(f"GitHub release lookup failed with HTTP {error.code}") from error
     selected = select(releases, args.channel)
