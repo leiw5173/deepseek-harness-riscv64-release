@@ -13,11 +13,13 @@ riscv64 包的 `dsh` 启动器设置 `UNDICI_NO_WASM_SIMD=1`，避开 SpacemiT X
 
 ## 接通构建机
 
-1. 准备一台能访问 GitHub 和 K3 的 Linux x64 runner，注册到本仓库并添加 `k3-bridge` 标签。为 runner 用户配置构建专用 SSH 密钥、K3 主机密钥和 SSH 别名。确认 `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes <别名> dsh-probe` 返回 `riscv64`。
+1. 准备一台能访问 GitHub 和 K3 局域网 22 端口的 Linux x64 runner，注册到本仓库并添加 `k3-bridge` 标签。为 runner 用户配置构建专用 SSH 密钥、已核验的 K3 主机密钥和 SSH 别名。确认 `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes <别名> dsh-probe` 返回 `riscv64`。
 2. 在 K3 工作区的 `.scratch/github-k3-worker/control/` 安装 `ops/k3-ssh-worker.sh`、`verify-deb.sh` 和 `scripts/check-web.py`。在 K3 账户的 `authorized_keys` 中为专用公钥设置 `restrict` 和指定该脚本绝对路径的 `command`。K3 需提供 Bianbu 4、C/C++ 编译器、`musl-gcc`、Python 3、`patch`、`rsync`、`dpkg` 和支持 `--tmp-overlay` 的 `bwrap`。额外工具链配置放在构建目录的 `build-env.sh`。Koffi 无可用预编译件时需要 CMake 和 Ninja。
 3. 把仓库变量 `K3_BUILDER_SSH_HOST` 设为 SSH 别名。首次运行可以指定 `dsh-v0.2.2-rc.5`。变量为空时，手动运行仍可生成离线输入包，供本地传到 K3。
 
-WSL 部署可使用 `ops/dsh-release-runner.service`，在独立的 `dshrelease` 账户下运行。如需代理，可在 `/etc/default/dsh-release-runner` 设置 `http_proxy`、`https_proxy` 和 `no_proxy`。Windows 登录任务使用 `ops/keep-wsl-release.ps1` 保持 Ubuntu 在线，并为同一块 USB 开发板恢复 `127.0.0.1:2222` 的 SSH 转发。Windows 需保持已登录且在线，K3 需保持通电和连线。
+WSL 部署可使用 `ops/dsh-release-runner.service`，在独立的 `dshrelease` 账户下运行。如需代理，可在 `/etc/default/dsh-release-runner` 设置 `http_proxy`、`https_proxy` 和 `no_proxy`。Windows 登录任务使用 `ops/keep-wsl-release.ps1` 保持 Ubuntu 在线，USB 转发可用于现场维护。CI 的 SSH 别名指向 K3 的局域网地址和 22 端口。Windows 需保持已登录且在线，K3 需保持通电并连接可与 runner 互通的局域网。若构建专用公钥已有 `from=` 限制，添加 runner 实际的局域网源地址以允许直连。
+
+使用 `gh workflow run release.yml -f probe_only=true` 在构建机上验证局域网 SSH。该模式只执行板端的 `dsh-probe`。
 
 连接 K3 的执行器用于默认分支上的定时发布和维护者手动触发的发布。外部贡献者的工作流需要批准。审查外部 PR 时，在独立环境中运行其代码。
 

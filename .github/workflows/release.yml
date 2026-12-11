@@ -21,15 +21,46 @@ on:
       staged_inputs:
         description: Optional directory name under the K3 build root's staged directory
         type: string
+      probe_only:
+        description: Verify the K3 LAN SSH connection
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 concurrency:
-  group: bianbu-release-${{ inputs.staged_inputs != '' && 'staged' || 'upstream' }}
+  group: bianbu-release-${{ inputs.probe_only && 'probe' || (inputs.staged_inputs != '' && 'staged' || 'upstream') }}
   cancel-in-progress: false
 
 jobs:
+  k3-lan-probe:
+    if: >-
+      ${{ inputs.probe_only
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: [self-hosted, linux, x64, k3-bridge]
+    timeout-minutes: 3
+    steps:
+      - name: Verify the build worker over LAN SSH
+        env:
+          K3_HOST: ${{ vars.K3_BUILDER_SSH_HOST }}
+        run: |
+          set -euo pipefail
+          [[ "$K3_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]
+          config=$(ssh -G "$K3_HOST")
+          endpoint=$(awk '$1 == "hostname" {print $2}' <<< "$config")
+          port=$(awk '$1 == "port" {print $2}' <<< "$config")
+          proxy=$(awk '$1 ~ /^(proxycommand|proxyjump)$/ && $2 != "none" {print $1}' <<< "$config")
+          if [[ -z "$endpoint" || "${endpoint,,}" == localhost || "$endpoint" == 127.* ||
+              "$endpoint" == ::1 || "$port" != 22 || -n "$proxy" ]]; then
+            printf 'Expected a direct K3 SSH endpoint on port 22.\n' >&2
+            exit 1
+          fi
+          result=$(ssh -n -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "$K3_HOST" dsh-probe)
+          [[ "$result" == riscv64 ]]
+          printf 'K3 LAN SSH on port 22 verified: %s\n' "$result"
+
   discover:
+    if: ${{ !inputs.probe_only }}
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.version.outputs.tag }}
