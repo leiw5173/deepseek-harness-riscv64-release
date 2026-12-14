@@ -7,7 +7,9 @@
 3. K3 离线编译原生扩展，并在隔离的系统目录和包数据库中安装 `.deb`，检查桌面入口、HTTP 页面、前端资源和内置 Node 的 HTTP 客户端。构建账户的专用密钥只允许探测和构建，上传的代码在无网且限制文件访问的环境中运行，验收使用安装在 K3 上的固定脚本。
 4. 验收成功后发布 GitHub Release，附带安装包、SHA-256、构建清单和验收日志。预览版标记为 prerelease。上游补丁冲突、编译失败或验收失败会中止发布。
 
-原生扩展也按锁文件版本绑定源码提交。遇到尚未核验的版本时，定时任务会在运行摘要中列出待适配的依赖并跳过构建。手动运行会报错。先核对源码和 ABI，再更新 `scripts/download-inputs.sh` 并在 K3 上验证。旧包重建时应增加 Debian 修订号。若上传中断留下 Release 草稿，检查草稿附件后再发布或清理。
+原生扩展按锁文件版本绑定源码提交。`node-addon-require-builtin` 0.1.10 沿用锁文件中的 npm 入口和加载器。两者的 JavaScript 分别与 0.1.9 逐字节相同。riscv64 使用公开的 0.1.9 源码及本仓库补丁编译 Node ABI 模块。K3 在打包前检查加载器版本、实际加载路径和 ABI，并调用 Node 内部模块。
+
+遇到尚未核验的版本时，定时任务会在运行摘要中列出待适配的依赖并跳过构建。手动运行会报错。先核对源码和 ABI，再更新 `scripts/download-inputs.sh` 并在 K3 上验证。旧包重建时应增加 Debian 修订号。若上传中断留下 Release 草稿，检查草稿附件后再发布或清理。
 
 riscv64 包的 `dsh` 启动器设置 `UNDICI_NO_WASM_SIMD=1`，避开 SpacemiT X100 上 Node 24 的 SIMD HTTP 解析问题。K3 验收从实际 Web 进程确认设置生效，再用内置 Node 读取回环网关的响应头和正文。发布任务要求验收日志包含这项检查结果。 [Node.js Issue #67940](https://github.com/nodejs/node/issues/67940)
 

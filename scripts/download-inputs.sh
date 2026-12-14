@@ -2,7 +2,9 @@
 set -euo pipefail
 
 case "$2" in
-  0.1.9) narb_commit=a58d3599a2e551d7d706d1ff796c9fd4bbaff63c ;;
+  # Both npm versions have identical entry and loader JS. Build the public
+  # 0.1.9 Node-ABI implementation and exercise it with the locked JS on K3.
+  0.1.9|0.1.10) narb_commit=a58d3599a2e551d7d706d1ff796c9fd4bbaff63c ;;
   *) printf 'No vetted RISC-V source pin for node-addon-require-builtin %s\n' "$2" >&2; exit 78 ;;
 esac
 if [[ "$1" == --check ]]; then exit 0; fi

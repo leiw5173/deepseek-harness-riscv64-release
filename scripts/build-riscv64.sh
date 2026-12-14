@@ -42,4 +42,22 @@ node "$npm_execpath" install --frozen-lockfile --offline --trust-lockfile --igno
 rm -rf -- debian/build
 node --import tsx/esm scripts/debian/stage-runtime.ts
 python3 scripts/debian/build-native.py
+(
+  cd debian/build/runtime
+  node --input-type=commonjs <<'JS'
+const assert = require('node:assert/strict')
+const { createRequire } = require('node:module')
+const entry = 'node-addon-require-builtin'
+const version = require(entry + '/package.json').version
+const fromEntry = createRequire(require.resolve(entry))
+assert.equal(fromEntry('node-addon-native-custom-loader/package.json').version, version)
+const api = require(entry)
+const info = api.getBindingInfo()
+assert.equal(info.backend, 'nodeabi')
+assert.equal(info.abi, 'node-v' + process.versions.modules)
+assert.equal(info.bindingPath, info.localBindingPath)
+assert.equal(typeof api.requireBuiltin('internal/modules/cjs/loader').Module, 'function')
+console.log('Verified require-builtin', version, info.abi, process.arch)
+JS
+)
 bash "$project/build-deb.sh" debian/build/runtime "$node_home" "$pnpm_home" "$commit" "$revision" "$output"
