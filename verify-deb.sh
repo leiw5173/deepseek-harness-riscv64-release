@@ -27,6 +27,7 @@ printf 'preserve-me\n' > "$work/profile/workspace-marker"
 # package's directory entries while retaining installed files as the lower layer.
 previous="$work/lower"
 mkdir -p "$previous/var/log"
+runtime_mount=()
 if [[ "$old" == '0.3.0~rc.1-1' && ! -x /usr/lib/deepseek-harness/node ]]; then
   # RC.1 installed root-only directories. Recreate the lower layer from its
   # verified archive so the unprivileged worker can still test this upgrade.
@@ -34,6 +35,9 @@ if [[ "$old" == '0.3.0~rc.1-1' && ! -x /usr/lib/deepseek-harness/node ]]; then
   printf '%s  %s\n' be26e554fbf15680d365f85b2ab38f5d9c31e250e870eb8509dedce5577de0fc "$archive" |
     sha256sum --check --strict
   dpkg-deb --extract "$archive" "$previous"
+  # A stacked overlay still looks up children in the inaccessible host layer.
+  # Give dpkg the writable replica directly, hiding that layer completely.
+  runtime_mount=(--bind "$previous/usr/lib/deepseek-harness" /usr/lib/deepseek-harness)
 elif [[ -n "$old" ]]; then
   dpkg-query -L deepseek-harness | sed -n 's|^/usr/|usr/|p' |
     rsync -a --no-owner --no-group --files-from=- / "$previous/"
@@ -54,6 +58,7 @@ bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --unshare-net \
   --tmpfs /home --tmpfs /root --tmpfs /srv --tmpfs /mnt --tmpfs /media \
   --ro-bind "$deb" /tmp/package.deb --ro-bind "$project/scripts/check-web.py" /tmp/check-web.py \
   --overlay-src /usr --overlay-src "$previous/usr" --tmp-overlay /usr \
+  "${runtime_mount[@]}" \
   --overlay-src /etc --tmp-overlay /etc \
   --overlay-src /var --overlay-src "$previous/var" --tmp-overlay /var --bind "$work/dpkg" /var/lib/dpkg \
   --bind "$work" "$work" --chdir "$work" --setenv HOME "$work/profile" \
