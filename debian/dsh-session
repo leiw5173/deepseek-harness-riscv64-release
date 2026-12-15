@@ -1,0 +1,107 @@
+#!/usr/bin/python3
+"""Reload a logged-in user's service and migrate the original RC.5 launcher."""
+
+import hashlib
+import http.client
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SERVICE = 'deepseek-harness-web.service'
+LEGACY = 'deepseek-harness-workspace-web.service'
+WORKSPACE = 'Documents/deepseek-harness/default-workspace'
+# SHA-256 of the unmodified RC.5 templates with the home directory replaced by %h.
+DESKTOP_HASH = 'b615d8a63f51d8068a111056a446a59ecfadec68ccd122bb2c6f4a6abf53dd0e'
+UNIT_HASH = '9742a7d9525d24f0134f8869c82c96cd3aaa3940057e6d95c55ab1873f377279'
+
+
+def ctl(*args):
+    return subprocess.run(['/usr/bin/systemctl', '--user', *args], check=True,
+                          text=True, stdout=subprocess.PIPE, timeout=135).stdout.strip()
+
+
+def matches(path, home, digest):
+    if not path.is_file() or path.stat().st_size > 16384:
+        return False
+    data = path.read_bytes().replace(os.fsencode(home), b'%h')
+    return hashlib.sha256(data).hexdigest() == digest
+
+
+def check_web(port):
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    try:
+        conn.request('GET', '/')
+        if conn.getresponse().status >= 500:
+            raise RuntimeError('Web server failed its readiness check')
+    finally:
+        conn.close()
+
+
+def migrate(home):
+    desktop = home / '.local/share/applications/deepseek-harness.desktop'
+    backup = desktop.with_suffix('.desktop.workspace-backup')
+    units = home / '.config/systemd/user'
+    legacy = units / LEGACY
+    workspace = home / WORKSPACE
+    tools = workspace / '.tooling/desktop'
+    dropin = units / (SERVICE + '.d') / '50-workspace-profile.conf'
+    port_file = home / '.local/state/deepseek-harness/port'
+    if (desktop.is_symlink() or not matches(desktop, home, DESKTOP_HASH)
+            or not legacy.is_symlink() or legacy.readlink() != tools / LEGACY
+            or not matches(legacy, home, UNIT_HASH)
+            or not (workspace / 'dsh-home-0.2.2-rc.5').is_dir()
+            or os.path.lexists(backup) or os.path.lexists(dropin)
+            or ctl('show', SERVICE, '-p', 'FragmentPath', '--value') != '/usr/lib/systemd/user/' + SERVICE
+            or ctl('show', SERVICE, '-p', 'ActiveState', '--value') not in ('inactive', 'failed')
+            or ctl('show', LEGACY, '-p', 'FragmentPath', '--value') != str(legacy)):
+        return
+    active = ctl('show', LEGACY, '-p', 'ActiveState', '--value')
+    if active not in ('active', 'inactive', 'failed'):
+        return
+    port = int((tools / 'state/port').read_text())
+    if not 1024 <= port <= 65535:
+        return
+    if port_file.exists() and int(port_file.read_text()) != port:
+        raise RuntimeError('Explicit port settings conflict, leaving the workspace unchanged')
+    port_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dropin.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    created = []
+    stopped = False
+    try:
+        if not port_file.exists():
+            with port_file.open('x') as stream:
+                created.append(port_file)
+                stream.write(f'{port}\n')
+        with dropin.open('x') as stream:
+            created.append(dropin)
+            stream.write(f'[Service]\nEnvironment=DSH_HOME=%h/{WORKSPACE}/dsh-home-0.2.2-rc.5\n')
+        ctl('daemon-reload')
+        if active == 'active':
+            ctl('stop', LEGACY)
+            stopped = True
+            ctl('start', SERVICE)  # Type=notify waits for the authenticated URL.
+            check_web(port)
+        os.link(desktop, backup)
+        created.append(backup)
+        desktop.unlink()
+    except Exception:
+        if stopped:
+            ctl('stop', SERVICE)
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        ctl('daemon-reload')
+        if stopped:
+            ctl('start', LEGACY)
+        raise
+
+
+if __name__ == '__main__':
+    if os.getuid() == 0:
+        raise SystemExit('Refusing to modify a desktop session as root')
+    os.umask(0o077)
+    ctl('daemon-reload')
+    if sys.argv[1:] == ['restart']:
+        ctl('start', SERVICE)
+    else:
+        migrate(Path.home())

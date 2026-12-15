@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Stop the exact packaged user service before Debian replaces its runtime files."""
+"""Quiesce packaged user services and resume only previously running instances."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pathlib import Path
 SERVICE = 'deepseek-harness-web.service'
 SYSTEMCTL = '/usr/bin/systemctl'
 CGROUP_ROOT = Path('/sys/fs/cgroup')
+PENDING = Path('/run/deepseek-harness-upgrade')
 
 
 class LifecycleError(RuntimeError):
@@ -105,7 +106,7 @@ def cgroup_active(account: Account) -> bool:
     return False
 
 
-def stop(account: Account) -> None:
+def stop(account: Account, remember: bool = False) -> None:
     """Stop only the named unit and wait for systemd to finish deactivation."""
     try:
         active, _invocation, _pid = state(account)
@@ -117,6 +118,9 @@ def stop(account: Account) -> None:
         if cgroup_active(account):
             raise LifecycleError(f'{account.name} 的 DeepSeek Harness cgroup 仍占用进程。')
         return
+    if remember and active in {'active', 'activating', 'reloading'}:
+        PENDING.mkdir(mode=0o700, exist_ok=True)
+        (PENDING / str(account.uid)).write_text(account.name, encoding='utf-8')
     try:
         result = run(account, 'stop', SERVICE)
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -128,20 +132,42 @@ def stop(account: Account) -> None:
         raise LifecycleError(f'{account.name} 的 DeepSeek Harness 服务未能安全停止。')
 
 
-def stop_all() -> None:
-    """Stop this package unit for every reachable local login account."""
-    for account in accounts():
-        stop(account)
+def resume(account: Account) -> None:
+    runtime = Path('/run/user') / str(account.uid)
+    marker = PENDING / str(account.uid)
+    restart = marker.exists() and marker.read_text(encoding='utf-8') == account.name
+    if (runtime / 'bus').is_socket():
+        # Never inspect or change user-owned launcher files as root.
+        subprocess.run(
+            ['/usr/bin/python3', '-I', '/usr/lib/deepseek-harness/dsh-session',
+             'restart' if restart else 'refresh'],
+            user=account.uid, group=pwd.getpwuid(account.uid).pw_gid, extra_groups=[],
+            cwd='/', env={'HOME': str(account.home), 'PATH': '/usr/bin:/bin',
+                          'XDG_RUNTIME_DIR': str(runtime),
+                          'DBUS_SESSION_BUS_ADDRESS': f'unix:path={runtime}/bus'},
+            check=True, timeout=300,
+        )
+    marker.unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if args != ['stop']:
-        print('usage: dsh-maintainer stop', file=sys.stderr)
+    if args not in (['stop'], ['remove'], ['upgrade'], ['resume']):
+        print('usage: dsh-maintainer stop|remove|upgrade|resume', file=sys.stderr)
         return 2
     try:
-        stop_all()
-    except LifecycleError as error:
+        for account in accounts():
+            if args == ['resume']:
+                try:
+                    resume(account)
+                except (OSError, subprocess.SubprocessError) as error:
+                    # A broken user session must not leave dpkg unconfigured.
+                    print(f'deepseek-harness: session refresh failed for {account.name}: {error}', file=sys.stderr)
+            else:
+                if args == ['remove']:
+                    (PENDING / str(account.uid)).unlink(missing_ok=True)
+                stop(account, remember=args == ['upgrade'])
+    except (LifecycleError, OSError) as error:
         print(f'deepseek-harness: {error}', file=sys.stderr)
         return 1
     return 0

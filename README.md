@@ -49,4 +49,6 @@ sudo apt install ./deepseek-harness_0.2.2.rc.5-5_riscv64.deb
 
 在桌面应用菜单的「编程」分类中打开 **DeepSeek Harness**。也可以在终端运行 `dsh-launch` 打开网页，或运行 `dsh --help` 查看命令行用法。
 
-浏览器版通过 APT 升级。安装完新版后，从应用菜单重新打开 DeepSeek Harness。
+升级前请先完成正在运行的任务。从 `0.3.0~rc.2-2` 起，包管理脚本会记录正在运行的用户服务，后续升级完成后自动恢复，已停止的服务保持停止。升级会使旧网页的登录链接失效，可从「编程」菜单重新打开。
+
+升级时会识别原版 `0.2.2-rc.5` 工作区启动器，沿用原端口和会话目录。新版启动成功后，旧菜单文件备份为 `~/.local/share/applications/deepseek-harness.desktop.workspace-backup`。自定义入口不会被覆盖。可用 `dsh --version` 核对安装版本，用 `systemctl --user status deepseek-harness-web.service` 核对实际运行的服务。

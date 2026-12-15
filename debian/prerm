@@ -3,7 +3,7 @@ set -e
 
 case "$1" in
   remove|upgrade)
-    if ! /usr/lib/deepseek-harness/dsh-maintainer stop; then
+    if ! /usr/lib/deepseek-harness/dsh-maintainer "$1"; then
       echo "deepseek-harness: 请先停止 DeepSeek Harness 后重试。" >&2
       exit 1
     fi

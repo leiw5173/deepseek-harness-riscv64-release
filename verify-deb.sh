@@ -27,10 +27,18 @@ printf 'preserve-me\n' > "$work/profile/workspace-marker"
 # package's directory entries while retaining installed files as the lower layer.
 previous="$work/lower"
 mkdir -p "$previous/var/log"
-if [[ -n "$old" ]]; then
+if [[ "$old" == '0.3.0~rc.1-1' && ! -x /usr/lib/deepseek-harness/node ]]; then
+  # RC.1 installed root-only directories. Recreate the lower layer from its
+  # verified archive so the unprivileged worker can still test this upgrade.
+  archive="$project/deepseek-harness_${old}_riscv64.deb"
+  printf '%s  %s\n' be26e554fbf15680d365f85b2ab38f5d9c31e250e870eb8509dedce5577de0fc "$archive" |
+    sha256sum --check --strict
+  dpkg-deb --extract "$archive" "$previous"
+elif [[ -n "$old" ]]; then
   dpkg-query -L deepseek-harness | sed -n 's|^/usr/|usr/|p' |
     rsync -a --no-owner --no-group --files-from=- / "$previous/"
 fi
+umask 022
 dpkg-deb --fsys-tarfile "$deb" | tar -tf - | while IFS= read -r entry; do
   case "$entry" in
     ./usr/*/)
@@ -55,6 +63,14 @@ bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --unshare-net \
     dpkg --log "$HOME/dpkg.log" --install "$deb"
     test "$(dpkg-query -W deepseek-harness | cut -f2)" = "$expected"
     test "$(cat "$DSH_HOME/workspace-marker")" = preserve-me
+    # Namespace root can read private files even when a desktop user cannot.
+    blocked=$(find /usr/lib/deepseek-harness \( -type d ! -perm -005 -o -type f ! -perm -004 -o -type f -perm -100 ! -perm -001 \) -print -quit)
+    if [[ -n "$blocked" ]]; then
+      echo "Runtime path inaccessible to desktop users: $blocked" >&2
+      exit 1
+    fi
+    test -x /usr/lib/deepseek-harness/node/bin/node
+    echo "Verified runtime permissions for desktop users"
     version=$(dsh --version)
     test "${version/-/\~}-${expected##*-}" = "$expected"
     test "$(/usr/lib/deepseek-harness/node/bin/node -p "process.arch")" = riscv64
