@@ -4,15 +4,23 @@
 
 ## 从 Bianbu 社区源安装和升级
 
-社区包发布到 `experimental` 分区，首次审核通过并入库后即可安装。若已启用该分区，直接运行安装命令。否则在 `/etc/apt/sources.list.d/bianbu-community.sources` 中添加以下配置。 [Bianbu 软件包托管文档](https://www.spacemit.com/community/document/info?lang=en&nodepath=software%2FSDK%2Fbianbu%2Fdevelopment%2Fdak.md)
+### 首次启用社区源
 
-~~~deb822
+如果已启用 Bianbu 社区源的 `experimental` 分区，可跳过这一步。首次启用时，在终端中复制并执行下面的完整命令。该命令会创建或覆盖 `bianbu-community.sources` 文件。 [Bianbu 软件包托管文档](https://www.spacemit.com/community/document/info?lang=en&nodepath=software%2FSDK%2Fbianbu%2Fdevelopment%2Fdak.md)
+
+~~~bash
+sudo tee /etc/apt/sources.list.d/bianbu-community.sources > /dev/null <<'EOF'
 Types: deb
 URIs: https://archive.spacemit.com/bianbu-community/
 Suites: experimental
 Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/bianbu-archive-keyring.gpg
+EOF
 ~~~
+
+### 安装或升级
+
+保留包名后的 `/experimental`，即使系统源优先级更高，APT 也会选用社区源中的版本。
 
 ~~~bash
 sudo apt update
