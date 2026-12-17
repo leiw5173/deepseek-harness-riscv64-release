@@ -26,7 +26,7 @@ printf 'preserve-me\n' > "$work/profile/workspace-marker"
 # Namespace root maps to the invoking user. Give it writable copies of the
 # package's directory entries while retaining installed files as the lower layer.
 previous="$work/lower"
-mkdir -p "$previous/var/log"
+mkdir -p "$previous/usr"
 runtime_mount=()
 if [[ "$old" == '0.3.0~rc.1-1' && ! -x /usr/lib/deepseek-harness/node ]]; then
   # RC.1 installed root-only directories. Recreate the lower layer from its
@@ -52,7 +52,8 @@ dpkg-deb --fsys-tarfile "$deb" | tar -tf - | while IFS= read -r entry; do
   esac
 done
 
-# Overlay system files and isolate the package database, network, and user services.
+# Keep /var private and mount only the copied package database inside it.
+# The installation log goes in the writable test profile.
 bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --unshare-net \
   --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run \
   --tmpfs /home --tmpfs /root --tmpfs /srv --tmpfs /mnt --tmpfs /media \
@@ -60,7 +61,7 @@ bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --unshare-net \
   --overlay-src /usr --overlay-src "$previous/usr" --tmp-overlay /usr \
   "${runtime_mount[@]}" \
   --overlay-src /etc --tmp-overlay /etc \
-  --overlay-src /var --overlay-src "$previous/var" --tmp-overlay /var --bind "$work/dpkg" /var/lib/dpkg \
+  --tmpfs /var --dir /var/log --bind "$work/dpkg" /var/lib/dpkg \
   --bind "$work" "$work" --chdir "$work" --setenv HOME "$work/profile" \
   --setenv DSH_HOME "$work/profile" --setenv CI true --unsetenv UNDICI_NO_WASM_SIMD -- \
   bash -euo pipefail -c '
