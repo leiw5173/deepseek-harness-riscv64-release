@@ -8,9 +8,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from zipfile import ZipFile
 
 
 REPO = "leiw5173/deepseek-harness-riscv64-release"
@@ -51,6 +55,107 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def checksum_records(changes):
+    text = changes.read_text(encoding="utf-8")
+    block = re.search(r"(?m)^Checksums-Sha256:\n((?:[ \t][^\n]+\n)+)", text)
+    if not block:
+        raise ValueError("Missing SHA256 records in the changes file.")
+    return [line.split() for line in block[1].splitlines()]
+
+
+class ArtifactReader:
+    """Let ZipFile read just the required byte ranges of a GitHub artifact."""
+
+    def __init__(self, url, size):
+        self.url = url
+        self.size = size
+        self.position = 0
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.position
+
+    def seek(self, offset, whence=0):
+        start = (0, self.position, self.size)[whence]
+        if start + offset < 0:
+            raise ValueError("Invalid archive offset.")
+        self.position = start + offset
+        return self.position
+
+    def read(self, size=-1):
+        start = self.position
+        stop = self.size if size < 0 else min(start + size, self.size)
+        if start >= stop:
+            return b""
+        try:
+            request = Request(self.url, headers={"Range": f"bytes={start}-{stop - 1}"})
+            with urlopen(request, timeout=35) as response:
+                expected = f"bytes {start}-{stop - 1}/{self.size}"
+                if response.status != 206 or response.headers.get("Content-Range") != expected:
+                    raise ValueError("Artifact server returned the wrong byte range.")
+                data = response.read(stop - start + 1)
+        except OSError:
+            raise ValueError("Could not fetch the GitHub artifact byte range.") from None
+        if len(data) != stop - start:
+            raise ValueError("Truncated GitHub artifact byte range.")
+        self.position = stop
+        return data
+
+
+def artifact_url(artifact_id, env):
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    request = Request(f"https://api.github.com/repos/{REPO}/actions/artifacts/{artifact_id}/zip",
+                      headers={"Authorization": f"Bearer {env['GH_TOKEN']}"})
+    try:
+        with build_opener(NoRedirect).open(request, timeout=30):
+            raise ValueError("Expected GitHub to redirect the artifact download.")
+    except HTTPError as error:
+        url = error.headers.get("Location", "")
+        if error.code != 302 or not url.startswith("https://"):
+            raise ValueError(f"GitHub artifact download returned HTTP {error.code}.") from None
+        return url
+
+
+def download_bundle(run, name, folder, env):
+    # Only a local administrator can stage a cache for a specific workflow run.
+    cache = STATE / f"cache-{run}"
+    if not cache.is_dir():
+        command(["gh", "run", "download", str(run), "-R", REPO, "--name", name,
+                 "--dir", str(folder)], env, timeout=540)
+        return
+
+    artifacts = api(f"actions/runs/{run}/artifacts", env)["artifacts"]
+    live = [item for item in artifacts if item["name"] == name and not item["expired"]]
+    if len(live) != 1:
+        raise ValueError("Expected exactly one live upload artifact for this attempt.")
+    artifact = live[0]
+    reader = ArtifactReader(artifact_url(artifact["id"], env), artifact["size_in_bytes"])
+    with ZipFile(reader) as archive:
+        members = archive.namelist()
+        changes = [member for member in members if CHANGES.fullmatch(member)]
+        if len(changes) != 1 or any(not re.fullmatch(r"deepseek-harness_[a-zA-Z0-9.~_-]+", member)
+                                     for member in members):
+            raise ValueError("Unexpected filenames in the GitHub artifact.")
+        changes_path = folder / changes[0]
+        changes_path.write_bytes(archive.read(changes[0]))
+        checksums = {file: digest for digest, _, file in checksum_records(changes_path)}
+        for member in members:
+            if member == changes[0]:
+                continue
+            saved = cache / member
+            if saved.is_file() and not saved.is_symlink() and sha256(saved) == checksums.get(member):
+                shutil.copyfile(saved, folder / member)
+                print(f"Reused a digest-matched local copy of {member}", file=sys.stderr)
+            else:
+                with archive.open(member) as source, (folder / member).open("xb") as destination:
+                    shutil.copyfileobj(source, destination, 1024 * 1024)
+
+
 def verify_files(folder, changes, version, revision):
     prefix = f"deepseek-harness_{version}"
     name = f"{prefix}-{revision}"
@@ -59,13 +164,10 @@ def verify_files(folder, changes, version, revision):
         f"{name}_riscv64.deb",
     }
     optional = f"{prefix}.orig-vipssources.tar.gz"
-    text = changes.read_text(encoding="utf-8")
-    block = re.search(r"(?m)^Checksums-Sha256:\n((?:[ \t][^\n]+\n)+)", text)
-    if not block or f"Version: {version}-{revision}" not in text.splitlines():
-        raise ValueError("Missing version or SHA256 records in the changes file.")
+    if f"Version: {version}-{revision}" not in changes.read_text(encoding="utf-8").splitlines():
+        raise ValueError("Wrong version in the changes file.")
     found = set()
-    for line in block[1].splitlines():
-        digest, size, filename = line.split()
+    for digest, size, filename in checksum_records(changes):
         if filename in found or filename not in filenames | {optional}:
             raise ValueError(f"Unexpected file in changes: {filename}")
         path = folder / filename
@@ -106,8 +208,7 @@ def publish(request, env):
     artifact = prepared_bundle(request, env)
     with tempfile.TemporaryDirectory(dir=STATE) as temp:
         folder = Path(temp)
-        command(["gh", "run", "download", str(request["run"]), "-R", REPO, "--name", artifact,
-                 "--dir", temp], env, timeout=540)
+        download_bundle(request["run"], artifact, folder, env)
         entries = list(folder.glob("*.changes"))
         match = CHANGES.fullmatch(entries[0].name) if len(entries) == 1 else None
         if not match or entries[0].is_symlink() or not entries[0].is_file():

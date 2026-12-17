@@ -78,6 +78,8 @@ WSL 的 `dsh-bianbu-publisher.socket` 仅向构建 runner 账户开放。按仓�
 
 本机回执用于恢复 FTP 已成功但 GitHub 附件未写入的情况。若 WSL 中留下 `.pending`，先通过 Bianbu 回执或审核状态确认 FTP 是否已接收，再处理该状态。收到 Bianbu 审核通过通知后，检查 `experimental` 索引中的版本。
 
+GitHub 产物下载超时时，可以将本机已有的数据文件放进 root 专用的 `/var/lib/dsh-bianbu-publisher/cache-<运行编号>/` 后重跑同一投稿工作流。文件名与 Debian 投稿包一致。签名服务以本次 GitHub 产物里的 `.changes` 为准，只有 SHA-256 一致时才复用本机文件。
+
 投稿准备按随包分发的 libvips 版本获取已核验的源码归档，将其打入 Debian 的 `orig-vipssources` 组件。归档包含上游构建配方、源码、补丁和 Rust 依赖。首次遇到新版本时，先核验对应源码并登记摘要，也可以用 `DSH_VIPS_SOURCES` 指定匹配的归档做手动准备。使用 `packaging/community/recover-sharp-libvips-sources.py` 可从 v1.3.4 的上游配方归档和 riscv64 构建日志恢复输入文件并生成 SHA-256 清单。 [上游 riscv64 构建日志](https://github.com/lovell/sharp-libvips/actions/runs/36315646015/job/108609814123)
 
 ## 许可证
