@@ -101,7 +101,7 @@ EOF
 # The restricted K3 worker uses umask 077. Normalize only the public payload,
 # including files whose private modes were preserved by cp -a.
 chmod -R u+rwX,go=rX "$stage/usr"
-chmod 0755 "$stage/DEBIAN"
+chmod 0755 "$stage" "$stage/DEBIAN"
 chmod 0644 "$stage/DEBIAN/control"
 python3 "$project/scripts/check-elf.py" "$stage/usr"
 dpkg-deb --root-owner-group -Zxz -z3 --build "$stage" "$work/$file"

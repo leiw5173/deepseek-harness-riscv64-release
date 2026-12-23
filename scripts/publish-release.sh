@@ -21,6 +21,7 @@ release="$tag-bianbu.$revision"
 grep -Fx "Verified installed package $deb_version on riscv64" "$deb.verify.log"
 grep -Fx "Bundled Node fetch verified on riscv64" "$deb.verify.log"
 grep -Fx "Verified runtime permissions for desktop users" "$deb.verify.log"
+grep -Fx "Verified dsh --version as non-root" "$deb.verify.log"
 sha256sum --check --strict "$deb.sha256"
 python3 - "$deb.build.json" "$commit" "$deb_version" <<'PY'
 import json
