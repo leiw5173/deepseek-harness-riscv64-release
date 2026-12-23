@@ -18,25 +18,51 @@ Signed-By: /usr/share/keyrings/bianbu-archive-keyring.gpg
 EOF
 ~~~
 
-### 安装或升级
+### 防止系统更新时自动降级
 
-保留包名后的 `/experimental`，即使系统源优先级更高，APT 也会选用社区源中的版本。
+部分 Bianbu 4 设备上，系统源旧版的 APT 优先级为 `1100`，社区源新版为 `500`。即使安装时指定了 `/experimental`，后续允许降级的系统更新仍可能换回旧版。详见 [APT 版本选择规则](https://manpages.debian.org/unstable/apt/apt_preferences.5.en.html)。
+
+首次安装前执行一次。已安装社区版或已经被降级的用户也可以直接执行。下面的命令只为 `deepseek-harness` 设置统一的优先级 `500`，让 APT 在依赖满足时选择较新的版本。已有同名文件会保留。
 
 ~~~bash
+sudo sh -eu <<'SH'
+pref=/etc/apt/preferences.d/50-deepseek-harness.pref
+if [ ! -e "$pref" ] && [ ! -L "$pref" ]; then
+    umask 022
+    set -C
+    cat > "$pref" <<'EOF'
+Package: deepseek-harness
+Pin: version *
+Pin-Priority: 500
+EOF
+fi
+SH
 sudo apt update
-sudo apt install deepseek-harness/experimental
+apt-cache policy deepseek-harness
 ~~~
 
-升级已安装的社区版。
+检查“候选”版本。社区版较新时，候选应为社区版。看版本号所在行的优先级，下面的软件源地址行仍可能显示 `1100`。如果候选仍是旧版，请先检查同名文件及其他针对该包的 APT 规则。
+
+### 安装或升级
+
+首次安装或系统已将软件降级时，确认候选版本符合预期后执行以下命令。
+
+~~~bash
+sudo apt install deepseek-harness
+~~~
+
+以后只升级该软件包时运行以下命令。
 
 ~~~bash
 sudo apt update
-sudo apt install --only-upgrade deepseek-harness/experimental
+sudo apt install --only-upgrade deepseek-harness
 ~~~
 
 安装指定版本时，先用 `apt list -a deepseek-harness` 查看可用版本，再运行 `sudo apt install 'deepseek-harness=<版本号>'`，将 `<版本号>` 替换为列表中的目标版本。
 
 ## 使用 GitHub 安装包
+
+从 GitHub 安装的版本也可能在系统更新时被降级。请先按[防止系统更新时自动降级](#防止系统更新时自动降级)一节配置 APT。离线设备可跳过 `sudo apt update`，联网后再刷新索引。
 
 设备离线或社区源尚未收录所需版本时，从发布页下载同一版本的 `.deb` 和 `.deb.sha256`，放到同一个目录。安装和升级使用同一条 `apt install` 命令。 [GitHub Releases](https://github.com/leiw5173/deepseek-harness-riscv64-release/releases)
 
