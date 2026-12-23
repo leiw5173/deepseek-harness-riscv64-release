@@ -3,6 +3,7 @@
 import hashlib
 import os
 import runpy
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,38 @@ class Upgrade(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.home = Path(work.name)
+
+    def test_repair_inherited_runtime_permissions(self):
+        mod = runpy.run_path(str(DEBIAN / 'dsh-maintainer'))
+        runtime = self.home / 'runtime'
+        node = runtime / 'node'
+        override = runtime / 'override'
+        local = runtime / 'private'
+        outside = self.home / 'external'
+        for path in (runtime, node, override, local, outside):
+            path.mkdir(mode=0o700)
+        link = runtime / 'link'
+        link.symlink_to(outside)
+        script = node / 'script.js'
+        script.touch(mode=0o600)
+        files = '\n'.join(map(str, (runtime, node, override, link, script)))
+        overrides = Mock(returncode=0, stdout=f'root root 700 {override}\n')
+        original = os.lstat
+
+        def as_root(path):
+            info = original(path)
+            return Mock(st_uid=0, st_mode=info.st_mode)
+
+        with patch.dict(mod['main'].__globals__, RUNTIME=runtime, accounts=lambda: []), \
+                patch('subprocess.check_output', return_value=files), \
+                patch('subprocess.run', return_value=overrides), patch('os.lstat', as_root):
+            for _ in range(2):
+                self.assertEqual(mod['main'](['configure']), 0)
+        for path in (runtime, node):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o755)
+        for path in (local, outside, override):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(script.stat().st_mode), 0o600)
 
     def test_resume_only_running(self):
         mod = runpy.run_path(str(DEBIAN / 'dsh-maintainer'))

@@ -15,7 +15,9 @@ riscv64 包的 `dsh` 启动器设置 `UNDICI_NO_WASM_SIMD=1`，避开 SpacemiT X
 
 ## 接通构建机
 
-更新 K3 的固定验收脚本时，同步部署 `verify-deb.sh`。如果板上安装的 `0.3.0~rc.1-1` 目录只允许 root 读取，将社区源原包 `deepseek-harness_0.3.0~rc.1-1_riscv64.deb` 放进同一 control 目录。脚本核验 SHA-256 后在隔离层还原旧包，升级后检查普通用户的读取和执行权限。运行 `python3 tests/test-upgrade.py` 检查服务恢复、工作区迁移和失败回退。
+发布前把仓库中的 `verify-deb.sh` 同步到 K3 的 `control/` 目录。使用普通用户运行验收脚本。如果板上装有 `0.2.2~rc.5-5` 或 `0.3.0~rc.1-1`，且运行目录只允许 root 读取，请把对应原包按 `deepseek-harness_<Debian 版本>_riscv64.deb` 命名，放进同一目录。脚本核验 SHA-256 后在隔离层还原旧包。
+
+升级测试在隔离副本上模拟 RC.5 遗留的 `0700` 目录，检查普通用户权限位，并在第二个沙箱中用非零 UID 执行已安装的 `dsh --version`。用户命名空间会映射文件所有者，所以两项检查都要通过。缺少非 root 验收记录时，发布任务会中止。运行 `python3 tests/test-upgrade.py` 检查权限修复、服务恢复、工作区迁移和失败回退。
 
 1. 准备一台能访问 GitHub 和 K3 局域网 22 端口的 Linux x64 runner，注册到本仓库并添加 `k3-bridge` 标签。为 runner 用户配置构建专用 SSH 密钥、已核验的 K3 主机密钥和 SSH 别名。确认 `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes <别名> dsh-probe` 返回 `riscv64`。
 2. 在 K3 工作区的 `.scratch/github-k3-worker/control/` 安装 `ops/k3-ssh-worker.sh`、`verify-deb.sh` 和 `scripts/check-web.py`。在 K3 账户的 `authorized_keys` 中为专用公钥设置 `restrict` 和指定该脚本绝对路径的 `command`。K3 需提供 Bianbu 4、C/C++ 编译器、`musl-gcc`、Python 3、`patch`、`rsync`、`dpkg` 和支持 `--tmp-overlay` 的 `bwrap`。额外工具链配置放在构建目录的 `build-env.sh`。Koffi 无可用预编译件时需要 CMake 和 Ninja。
