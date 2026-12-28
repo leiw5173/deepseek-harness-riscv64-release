@@ -29,7 +29,7 @@ def matches(path, home, digest):
 
 
 def check_web(port):
-    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
     try:
         conn.request('GET', '/')
         if conn.getresponse().status >= 500:
@@ -38,7 +38,7 @@ def check_web(port):
         conn.close()
 
 
-def migrate(home):
+def migrate(home, restart=False):
     desktop = home / '.local/share/applications/deepseek-harness.desktop'
     backup = desktop.with_suffix('.desktop.workspace-backup')
     units = home / '.config/systemd/user'
@@ -48,16 +48,23 @@ def migrate(home):
     dropin = units / (SERVICE + '.d') / '50-workspace-profile.conf'
     port_file = home / '.local/state/deepseek-harness/port'
     if (desktop.is_symlink() or not matches(desktop, home, DESKTOP_HASH)
-            or not legacy.is_symlink() or legacy.readlink() != tools / LEGACY
-            or not matches(legacy, home, UNIT_HASH)
+            or not matches(tools / LEGACY, home, UNIT_HASH)
             or not (workspace / 'dsh-home-0.2.2-rc.5').is_dir()
             or os.path.lexists(backup) or os.path.lexists(dropin)
             or ctl('show', SERVICE, '-p', 'FragmentPath', '--value') != '/usr/lib/systemd/user/' + SERVICE
-            or ctl('show', SERVICE, '-p', 'ActiveState', '--value') not in ('inactive', 'failed')
-            or ctl('show', LEGACY, '-p', 'FragmentPath', '--value') != str(legacy)):
+            or ctl('show', SERVICE, '-p', 'ActiveState', '--value') not in ('inactive', 'failed')):
         return
-    active = ctl('show', LEGACY, '-p', 'ActiveState', '--value')
-    if active not in ('active', 'inactive', 'failed'):
+    if os.path.lexists(legacy):
+        if (not legacy.is_symlink() or legacy.readlink() != tools / LEGACY
+                or ctl('show', LEGACY, '-p', 'FragmentPath', '--value') != str(legacy)):
+            return
+        active = ctl('show', LEGACY, '-p', 'ActiveState', '--value')
+        if active not in ('active', 'inactive', 'failed'):
+            return
+    elif ctl('show', LEGACY, '-p', 'LoadState', '--value') == 'not-found':
+        # The original menu and template can outlive the user unit link.
+        active = 'inactive'
+    else:
         return
     port = int((tools / 'state/port').read_text())
     if not 1024 <= port <= 65535:
@@ -68,6 +75,7 @@ def migrate(home):
     dropin.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     created = []
     stopped = False
+    started = False
     try:
         if not port_file.exists():
             with port_file.open('x') as stream:
@@ -80,13 +88,16 @@ def migrate(home):
         if active == 'active':
             ctl('stop', LEGACY)
             stopped = True
+        if stopped or restart:
             ctl('start', SERVICE)  # Type=notify waits for the authenticated URL.
+            started = True
             check_web(port)
         os.link(desktop, backup)
         created.append(backup)
         desktop.unlink()
+        return started
     except Exception:
-        if stopped:
+        if started:
             ctl('stop', SERVICE)
         for path in reversed(created):
             path.unlink(missing_ok=True)
@@ -96,12 +107,21 @@ def migrate(home):
         raise
 
 
+def refresh(home, restart):
+    ctl('daemon-reload')
+    try:
+        started = migrate(home, restart)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        if not restart:
+            raise
+        print(f'deepseek-harness: workspace migration skipped: {error}', file=sys.stderr)
+        started = False
+    if restart and not started:
+        ctl('start', SERVICE)
+
+
 if __name__ == '__main__':
     if os.getuid() == 0:
         raise SystemExit('Refusing to modify a desktop session as root')
     os.umask(0o077)
-    ctl('daemon-reload')
-    if sys.argv[1:] == ['restart']:
-        ctl('start', SERVICE)
-    else:
-        migrate(Path.home())
+    refresh(Path.home(), sys.argv[1:] == ['restart'])
