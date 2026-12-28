@@ -55,7 +55,7 @@ install -m 0755 "$project/debian/dsh-session" "$lib/dsh-session"
 install -m 0644 "$project/debian/deepseek-harness.desktop" "$stage/usr/share/applications/"
 install -m 0644 "$project/debian/deepseek-harness-web.service" "$stage/usr/lib/systemd/user/"
 install -m 0644 "$project/debian/deepseek-harness.svg" "$stage/usr/share/icons/hicolor/scalable/apps/"
-for hook in postinst prerm postrm; do
+for hook in preinst postinst prerm postrm; do
   install -m 0755 "$project/debian/$hook" "$stage/DEBIAN/$hook"
 done
 

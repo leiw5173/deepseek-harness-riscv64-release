@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+
+# dpkg extracts this control archive before old-prerm, then calls new-preinst.
+# Old launchers stop the unit without recording its state. Bound the journal
+# lookup to this package's unpack, even in a multi-package APT transaction.
+pending="$DPKG_ROOT/run/deepseek-harness-upgrade"
+rm -f "$pending/legacy-window"
+if [ "$1" = upgrade ] &&
+    dpkg-query --control-show "$DPKG_MAINTSCRIPT_PACKAGE" prerm 2>/dev/null |
+        grep -Fq '/usr/lib/deepseek-harness/dsh-maintainer stop;'; then
+    umask 077
+    # uutils and GNU date agree on %N, but not on the width of %6N.
+    end=$(date +%s%N)
+    begin=$(date -d "$(stat -c %z "$0")" +%s%N)
+    mkdir -p "$pending"
+    printf '%s %s\n' "$begin" "$end" > "$pending/legacy-window"
+fi

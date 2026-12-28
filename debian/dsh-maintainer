@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import pwd
 import stat
@@ -154,10 +155,50 @@ def repair_runtime_access() -> None:
             os.chmod(directory, 0o755)
 
 
-def resume(account: Account) -> None:
+def legacy_stops() -> set[int]:
+    """Recover only completed systemd stops during the old stop-only prerm."""
+    window = PENDING / 'legacy-window'
+    if not window.exists():
+        return set()
+    try:
+        # journal timestamps are in microseconds.
+        begin, end = (int(ns) // 1000 for ns in window.read_text(encoding='ascii').split())
+        if not 0 < begin < end:
+            return set()
+        log = subprocess.check_output([
+            '/usr/bin/journalctl', '--boot', '--quiet', '--no-pager', '--output=json',
+            f'--since=@{begin // 1000000}', f'--until=@{end // 1000000 + 1}',
+            '_EXE=/usr/lib/systemd/systemd', f'USER_UNIT={SERVICE}', 'JOB_TYPE=stop',
+        ], timeout=10, text=True)
+        stopping = set()
+        stopped = set()
+        for line in log.splitlines():
+            event = json.loads(line)
+            uid = int(event['_UID'])
+            invocation = event.get('USER_INVOCATION_ID')
+            if (event.get('_SYSTEMD_UNIT') != f'user@{uid}.service' or not invocation
+                    or not begin <= int(event['__REALTIME_TIMESTAMP']) <= end):
+                continue
+            key = (uid, invocation)
+            # SD_MESSAGE_UNIT_STOPPING and SD_MESSAGE_UNIT_STOPPED. Don't
+            # depend on translated messages or a cached inactive unit.
+            if event.get('MESSAGE_ID') == 'de5b426a63be47a7b6ac3eaac82e2f6f':
+                stopping.add(key)
+            elif (event.get('MESSAGE_ID') == '9d1aaa27d60140bd96365438aad20286'
+                  and event.get('JOB_RESULT') == 'done' and key in stopping):
+                stopped.add(uid)
+        return stopped
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError) as error:
+        print(f'deepseek-harness: cannot verify legacy stops: {error}', file=sys.stderr)
+        return set()
+    finally:
+        window.unlink(missing_ok=True)
+
+
+def resume(account: Account, legacy_stopped: bool = False) -> None:
     runtime = Path('/run/user') / str(account.uid)
     marker = PENDING / str(account.uid)
-    restart = marker.exists() and marker.read_text(encoding='utf-8') == account.name
+    restart = legacy_stopped or (marker.exists() and marker.read_text(encoding='utf-8') == account.name)
     if (runtime / 'bus').is_socket():
         # Never inspect or change user-owned launcher files as root.
         subprocess.run(
@@ -178,12 +219,14 @@ def main(argv: list[str] | None = None) -> int:
         print('usage: dsh-maintainer stop|remove|upgrade|resume|configure', file=sys.stderr)
         return 2
     try:
+        stopped = set()
         if args == ['configure']:
             repair_runtime_access()
+            stopped = legacy_stops()
         for account in accounts():
             if args in (['configure'], ['resume']):
                 try:
-                    resume(account)
+                    resume(account, account.uid in stopped)
                 except (OSError, subprocess.SubprocessError) as error:
                     # A broken user session must not leave dpkg unconfigured.
                     print(f'deepseek-harness: session refresh failed for {account.name}: {error}', file=sys.stderr)
